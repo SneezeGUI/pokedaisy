@@ -11,6 +11,7 @@ extern "C" {
 #endif
 
 #define PD_VIDEO_NS_PER_SECOND UINT64_C(1000000000)
+#define PD_VIDEO_METRICS_WINDOW_NS (2 * PD_VIDEO_NS_PER_SECOND)
 #define PD_VIDEO_MAX_FF_BATCH 64u
 #define PD_VIDEO_VSYNC_PROBE_FRAMES 120u
 #define PD_VIDEO_DEFAULT_OUTPUT_PRESET 1u
@@ -181,8 +182,10 @@ bool pd_host_video_vsync_wanted(const struct pd_host_video *video);
 /* Call before each cycle and perform sleep_ns outside the module. Normal speed changes alter cycle frequency; capped FF
  * instead batches core runs at the base presentation rate. MAX and vsync never request an additional timer sleep. */
 struct pd_video_frame_plan pd_host_video_plan(struct pd_host_video *video, uint64_t now_ns);
-/* Record actual work after the cycle. elapsed_ns includes sleep; work and lateness subtract intentional sleep. Calls
- * made while paused are ignored. FF core_work_ns is the whole batch's cost and feeds the next MAX batch estimate. */
+/* Record actual work after the cycle. elapsed_ns includes timer and present pacing waits in intentional_sleep_ns; work
+ * and lateness subtract them. Metrics cover tumbling two-second windows, with the first sample after a full window
+ * starting the next one. Paused calls are ignored. FF core_work_ns is the whole batch's cost; the latest core/present
+ * costs survive window boundaries and feed the next MAX batch estimate. */
 void pd_host_video_record(struct pd_host_video *video, const struct pd_video_frame_sample *sample);
 struct pd_video_metrics pd_host_video_metrics_snapshot(const struct pd_host_video *video);
 void pd_host_video_metrics_reset(struct pd_host_video *video);

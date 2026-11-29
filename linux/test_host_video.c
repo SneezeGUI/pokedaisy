@@ -374,6 +374,49 @@ static void test_metrics(void) {
   puts("PASS separate emulated/presented FPS, active work, late frames, pause exclusion and reset");
 }
 
+static void test_metrics_window_recovers_and_resets(void) {
+  struct pd_host_video video;
+  assert(pd_host_video_init(&video, 60, 60, true, 0));
+  struct pd_video_frame_sample slow = {20000000, 0, 18000000, 2000000, 1, 1};
+  for (unsigned i = 0; i < 100; i++)
+    pd_host_video_record(&video, &slow);
+  struct pd_video_metrics metrics = pd_host_video_metrics_snapshot(&video);
+  assert(metrics.elapsed_ns == PD_VIDEO_METRICS_WINDOW_NS && metrics.samples == 100);
+  assert(metrics.emulated_frames == 100 && metrics.presented_frames == 100 && metrics.late_frames == 100);
+  assert(close_enough(metrics.emulated_fps, 50, 0.0001));
+  assert(close_enough(metrics.presented_fps, 50, 0.0001));
+  assert(close_enough(metrics.average_work_ms, 20, 0.000001));
+
+  struct pd_video_frame_sample fast = {16666667, 14666667, 1000000, 1000000, 1, 1};
+  pd_host_video_record(&video, &fast);
+  metrics = pd_host_video_metrics_snapshot(&video);
+  assert(metrics.elapsed_ns == fast.elapsed_ns && metrics.samples == 1);
+  assert(metrics.emulated_frames == 1 && metrics.presented_frames == 1 && !metrics.late_frames);
+  assert(metrics.work_ns == 2000000 && metrics.intentional_sleep_ns == fast.intentional_sleep_ns);
+  assert(metrics.worst_work_ns == 2000000);
+  assert(close_enough(metrics.emulated_fps, 60, 0.0001));
+  assert(close_enough(metrics.presented_fps, 60, 0.0001));
+  assert(close_enough(metrics.average_work_ms, 2, 0.000001));
+  assert(close_enough(metrics.average_core_work_ms, 1, 0.000001));
+  assert(close_enough(metrics.average_present_work_ms, 1, 0.000001));
+  assert(video.last_core_cost_ns == 1000000 && video.last_present_cost_ns == 1000000);
+
+  for (unsigned i = 1; i < 120; i++)
+    pd_host_video_record(&video, &fast);
+  metrics = pd_host_video_metrics_snapshot(&video);
+  assert(metrics.elapsed_ns == PD_VIDEO_METRICS_WINDOW_NS + 40 && metrics.samples == 120);
+  pd_host_video_record(&video, &fast);
+  metrics = pd_host_video_metrics_snapshot(&video);
+  assert(metrics.elapsed_ns == fast.elapsed_ns && metrics.samples == 1);
+  assert(metrics.emulated_frames == 1 && metrics.presented_frames == 1 && !metrics.late_frames);
+  assert(metrics.work_ns == 2000000 && metrics.worst_work_ns == 2000000);
+  pd_host_video_metrics_reset(&video);
+  metrics = pd_host_video_metrics_snapshot(&video);
+  assert(!metrics.elapsed_ns && !metrics.samples && !metrics.work_ns && !metrics.worst_work_ns);
+  assert(!video.last_core_cost_ns && !video.last_present_cost_ns);
+  puts("PASS two-second metrics forget 50 FPS/20 ms history, report 60 FPS/2 ms and reset at boundaries");
+}
+
 int main(void) {
   test_destinations();
   test_presets_and_speeds();
@@ -384,6 +427,7 @@ int main(void) {
   test_renderer_policy_and_run_counts();
   test_vsync_fallback();
   test_metrics();
+  test_metrics_window_recovers_and_resets();
   puts("All host video policy tests passed");
   return 0;
 }

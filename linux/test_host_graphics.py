@@ -35,8 +35,13 @@ def test_source_contract():
     assert '*(int *)data = coreVideoWanted ? 3 : 2' in SOURCE
     assert 'coreVideoWanted = i + 1 == runs' in SOURCE
     assert 'if (!coreVideoWanted || !data || !frameTexture)' in SOURCE
+    assert 'presentWorkNs += present_game(NULL, &waitNs);' in SOURCE
+    assert 'presentWaitNs += waitNs;' in SOURCE
     assert 'activeNs > coreWorkNs ? activeNs - coreWorkNs : presentWorkNs' in SOURCE
     assert 'pd_host_video_record(&hostVideo, &sample)' in SOURCE
+    perf = section('static void perf_frame', '/* ---- a game ---- */')
+    assert 'end - windowStart >= 5 * f' in perf
+    assert 'pd_host_video_metrics_snapshot' not in perf and 'pd_host_video_metrics_reset' not in perf
     assert 'overlay_performance()' in SOURCE and 'performance_overlay=' in SOURCE
     assert 'SDL_RenderSetVSync(renderer, host_vsync_disabled() ? 0 : 1)' in SOURCE
     assert 'pd_host_video_vsync_wanted(&hostVideo)' in SOURCE

@@ -1976,7 +1976,17 @@ static void text_prompt_draw(struct pd_canvas *c) {
               multiline ? "CTRL+ENTER: OK   ENTER: NEW LINE   ESC: CANCEL" : "ENTER: OK   ESC: CANCEL", PD_MUTED,
               PD_MUTED_SHADOW);
 }
-static uint64_t present_game(const struct pd_menu *menu) {
+static uint64_t present_finish(uint64_t started, uint64_t *waitNs) {
+  uint64_t waitStarted = SDL_GetPerformanceCounter();
+  SDL_RenderPresent(renderer);
+  uint64_t end = SDL_GetPerformanceCounter();
+  uint64_t wait = video_elapsed_ns(waitStarted, end);
+  uint64_t elapsedNs = video_elapsed_ns(started, end);
+  if (waitNs)
+    *waitNs = wait;
+  return elapsedNs > wait ? elapsedNs - wait : 0;
+}
+static uint64_t present_game(const struct pd_menu *menu, uint64_t *waitNs) {
   uint64_t started = SDL_GetPerformanceCounter();
   int ow = W, oh = H;
   SDL_GetRendererOutputSize(renderer, &ow, &oh);
@@ -2066,8 +2076,7 @@ static uint64_t present_game(const struct pd_menu *menu) {
   any |= overlay_notice();
   if (any)
     overlay_draw(false);
-  SDL_RenderPresent(renderer);
-  return video_elapsed_ns(started, SDL_GetPerformanceCounter());
+  return present_finish(started, waitNs);
 }
 static bool capture(const char *path) {
   int w = W, h = H;
@@ -3707,7 +3716,8 @@ static void run_game(const char *path, int maxFrames, const char *shot, bool fro
                                     : padPage   ? &padMenu
                                     : slotPage  ? &slotMenu
                                                 : &menu)
-                                  : NULL);
+                                  : NULL,
+                         NULL);
       if (maxFrames && ++frames >= maxFrames) { // a scripted run can end, and be captured, with the menu up
         if (shot && !capture(shot))
           appError = 1;
@@ -3777,10 +3787,13 @@ static void run_game(const char *path, int maxFrames, const char *shot, bool fro
     if (++frames % 120 == 0)
       sram_write(sav, &sramCopy, true);
     filterMs = 0;
-    uint64_t presentWorkNs = 0;
+    uint64_t presentWorkNs = 0, presentWaitNs = 0;
     unsigned presents = plan.refreshes_per_present ? plan.refreshes_per_present : 1;
-    for (unsigned i = 0; i < presents; i++)
-      presentWorkNs += present_game(NULL);
+    for (unsigned i = 0; i < presents; i++) {
+      uint64_t waitNs = 0;
+      presentWorkNs += present_game(NULL, &waitNs);
+      presentWaitNs += waitNs;
+    }
     if (maxFrames && frames >= maxFrames) {
       if (shot && !capture(shot))
         appError = 1;
@@ -3793,10 +3806,11 @@ static void run_game(const char *path, int maxFrames, const char *shot, bool fro
     audio_trim(hostVideo.core_fps, paceHz);
     uint64_t end = SDL_GetPerformanceCounter();
     uint64_t elapsedNs = video_elapsed_ns(frameStart, end);
-    uint64_t activeNs = elapsedNs > sleptNs ? elapsedNs - sleptNs : 0;
+    uint64_t intentionalWaitNs = UINT64_MAX - sleptNs < presentWaitNs ? UINT64_MAX : sleptNs + presentWaitNs;
+    uint64_t activeNs = elapsedNs > intentionalWaitNs ? elapsedNs - intentionalWaitNs : 0;
     struct pd_video_frame_sample sample = {
         elapsedNs,
-        sleptNs,
+        intentionalWaitNs,
         coreWorkNs,
         activeNs > coreWorkNs ? activeNs - coreWorkNs : presentWorkNs,
         plan.emulated_frames,
@@ -3970,7 +3984,7 @@ static bool prompt_edit(bool game, const char *owner, const char *hint, const ch
     events();
     if (textPrompt.active) {
       if (game)
-        present_game(pd_host_cheat_ui_menu(gameCheats));
+        present_game(pd_host_cheat_ui_menu(gameCheats), NULL);
       else
         library_present(NULL);
     }

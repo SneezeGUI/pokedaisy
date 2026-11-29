@@ -16,6 +16,8 @@ static int fakeVsyncValue = -1;
 static int fakeDisplayIndex;
 static SDL_Rect fakeDisplayBounds;
 static uint64_t fakeNow;
+static uint64_t fakePresentWaitNs;
+static unsigned fakePresentCalls;
 
 Uint32 SDL_GetQueuedAudioSize(SDL_AudioDeviceID device) {
   (void)device;
@@ -80,6 +82,12 @@ int SDL_GetCurrentDisplayMode(int display, SDL_DisplayMode *mode) {
 
 int SDL_GetDesktopDisplayMode(int display, SDL_DisplayMode *mode) {
   return SDL_GetCurrentDisplayMode(display, mode);
+}
+
+void SDL_RenderPresent(SDL_Renderer *renderer) {
+  (void)renderer;
+  fakeNow += fakePresentWaitNs;
+  fakePresentCalls++;
 }
 
 Uint64 SDL_GetPerformanceCounter(void) { return fakeNow; }
@@ -247,6 +255,62 @@ static void test_display_bounds(void) {
   puts("PASS initial/windowed dimensions clamp to small displays and preserve 1080p60");
 }
 
+static void test_present_timing_metrics(void) {
+  struct pd_host_video video;
+  fakeNow = UINT64_C(1000000000);
+  fakePresentWaitNs = 0;
+  fakePresentCalls = 0;
+  renderer = (SDL_Renderer *)1;
+  assert(pd_host_video_init(&video, 60, 120, true, fakeNow));
+
+  uint64_t frameStart = fakeNow;
+  fakeNow += 2000000;
+  uint64_t presentStart = fakeNow;
+  fakeNow += 4000000;
+  fakePresentWaitNs = 10000000;
+  uint64_t firstWaitNs = 0;
+  uint64_t firstWorkNs = present_finish(presentStart, &firstWaitNs);
+  assert(firstWorkNs == 4000000 && firstWaitNs == 10000000);
+
+  presentStart = fakeNow;
+  fakeNow += 3000000;
+  fakePresentWaitNs = 6000000;
+  uint64_t secondWaitNs = 0;
+  uint64_t secondWorkNs = present_finish(presentStart, &secondWaitNs);
+  assert(secondWorkNs == 3000000 && secondWaitNs == 6000000);
+  assert(fakePresentCalls == 2);
+
+  uint64_t presentWorkNs = firstWorkNs + secondWorkNs;
+  uint64_t intentionalWaitNs = firstWaitNs + secondWaitNs;
+  uint64_t elapsedNs = video_elapsed_ns(frameStart, fakeNow);
+  uint64_t activeNs = elapsedNs > intentionalWaitNs ? elapsedNs - intentionalWaitNs : 0;
+  struct pd_video_frame_sample sample = {elapsedNs,
+                                         intentionalWaitNs,
+                                         2000000,
+                                         activeNs > 2000000 ? activeNs - 2000000 : presentWorkNs,
+                                         1,
+                                         1};
+  pd_host_video_record(&video, &sample);
+  struct pd_video_metrics metrics = pd_host_video_metrics_snapshot(&video);
+  assert(elapsedNs == 25000000 && intentionalWaitNs == 16000000 && activeNs == 9000000);
+  assert(metrics.work_ns == 9000000 && metrics.intentional_sleep_ns == 16000000);
+  assert(metrics.present_work_ns == 7000000 && metrics.average_work_ms == 9);
+  assert(metrics.presented_frames == 1 && metrics.samples == 1);
+  assert(video.last_present_cost_ns == 7000000);
+
+  assert(pd_host_video_set_ff_speed(&video, PD_VIDEO_FF_MAX, fakeNow));
+  pd_host_video_set_fast_forward(&video, true, fakeNow);
+  struct pd_video_frame_plan plan = pd_host_video_plan(&video, fakeNow);
+  assert(plan.unlimited && plan.emulated_frames == 4);
+  struct pd_video_frame_sample unblocked = {10000000, 0, 4000000, 3000000, 2, 1};
+  pd_host_video_record(&video, &unblocked);
+  plan = pd_host_video_plan(&video, fakeNow);
+  assert(plan.unlimited && plan.emulated_frames == 6);
+  renderer = NULL;
+  fakePresentWaitNs = 0;
+  puts("PASS repeated-present work/wait split, blocking exclusion and unblocked MAX work estimates");
+}
+
 static void test_renderer_vsync_policy(void) {
   window = (SDL_Window *)1;
   renderer = (SDL_Renderer *)1;
@@ -316,6 +380,7 @@ int main(void) {
   test_audio_queue_bound();
   test_modal_input();
   test_display_bounds();
+  test_present_timing_metrics();
   test_renderer_vsync_policy();
   puts("All focused main host tests passed");
   return 0;

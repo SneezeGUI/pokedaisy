@@ -320,6 +320,8 @@ void pd_host_video_record(struct pd_host_video *video, const struct pd_video_fra
   if (!video || !sample || video->paused)
     return;
   struct pd_video_metrics *metrics = &video->metrics;
+  if (metrics->elapsed_ns >= PD_VIDEO_METRICS_WINDOW_NS)
+    memset(metrics, 0, sizeof *metrics);
   uint64_t sleep_ns = sample->intentional_sleep_ns > sample->elapsed_ns ? sample->elapsed_ns
                                                                         : sample->intentional_sleep_ns;
   uint64_t work_ns = sample->elapsed_ns - sleep_ns;
