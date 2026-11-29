@@ -27,7 +27,7 @@ set_source_files_properties(../app/src/main/cpp/pk_wide.c ../app/src/main/cpp/pk
 target_link_libraries(pd_linux_common PUBLIC mgba ${SDL2_LIBRARY} m Threads::Threads ${CMAKE_DL_LIBS})
 # The executable is a libretro frontend: it loads pokedaisy_gba / pokedaisy_gbc / pokedaisy_ds from beside itself and links no
 # emulator, only SDL2 and the portable canvas for its menus (3ds/core).
-add_library(pd_host_ui STATIC ${PD_CORE} ../3ds/desktop/pd_png.c host_input.c host_state.c save_tools.c save_tools_ui.c display_shader.c)
+add_library(pd_host_ui STATIC ${PD_CORE} ../3ds/desktop/pd_png.c host_input.c host_state.c host_cheats.c host_cheat_ui.c host_text.c host_video.c host_overlay.c save_tools.c save_tools_ui.c display_shader.c)
 target_include_directories(pd_host_ui PUBLIC ../3ds/core ${SDL2_INCLUDE_DIR})
 target_compile_definitions(pd_host_ui PUBLIC _GNU_SOURCE)
 target_link_libraries(pd_host_ui PUBLIC ${SDL2_LIBRARY})
@@ -61,11 +61,22 @@ if(BUILD_TESTING)
   add_executable(linux-state-test test_host_state.c host_state.c)
   add_executable(linux-display-shader-test test_display_shader.c display_shader.c)
   target_link_libraries(linux-display-shader-test PRIVATE m)
+  add_executable(linux-host-video-test test_host_video.c host_video.c)
+  add_executable(linux-host-overlay-test test_host_overlay.c host_overlay.c)
   add_executable(linux-save-tools-test test_save_tools.c save_tools.c)
   target_link_libraries(linux-save-tools-test PRIVATE pd_host_ui m ${CMAKE_DL_LIBS})
+  add_executable(linux-cheats-model-test test_host_cheats.c host_cheats.c host_state.c)
+  target_link_options(linux-cheats-model-test PRIVATE LINKER:--wrap=rename)
+  add_executable(linux-cheats-ui-test test_host_cheat_ui.c host_cheat_ui.c host_cheats.c host_state.c)
+  add_executable(linux-host-text-test test_host_text.c host_text.c)
+  target_include_directories(linux-cheats-model-test PRIVATE ../3ds/core)
+  target_include_directories(linux-cheats-ui-test PRIVATE ../3ds/core)
+  target_compile_definitions(linux-cheats-model-test PRIVATE _GNU_SOURCE)
+  target_compile_definitions(linux-cheats-ui-test PRIVATE _GNU_SOURCE)
   add_executable(linux-save-fixture test_save_fixture.c)
   target_link_libraries(linux-save-fixture PRIVATE pd_host_ui m)
-  foreach(test linux-io-test linux-wild-test linux-input-test linux-state-test linux-display-shader-test linux-save-tools-test)
+  foreach(test linux-io-test linux-wild-test linux-input-test linux-state-test linux-display-shader-test linux-host-video-test
+               linux-host-overlay-test linux-save-tools-test linux-cheats-model-test linux-cheats-ui-test linux-host-text-test)
     target_compile_options(${test} PRIVATE -UNDEBUG -Wall -Wextra -Werror)
     add_test(NAME ${test} COMMAND ${test})
   endforeach()
@@ -73,6 +84,7 @@ if(BUILD_TESTING)
     target_link_libraries(${test} PRIVATE pd_linux_common)
   endforeach()
   find_package(Python3 COMPONENTS Interpreter REQUIRED)
+  add_test(NAME linux-host-graphics-policy COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_host_graphics.py)
   add_test(NAME package-smoke COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_package.py $<TARGET_FILE:pokedaisy-linux> ${ds_package_args})
   # The launcher starts the binary itself, which a cross build can't without its emulator's sysroot.
   if(NOT CMAKE_CROSSCOMPILING)
@@ -93,8 +105,12 @@ if(BUILD_TESTING)
       $<TARGET_FILE:pokedaisy-linux> $<TARGET_FILE:linux-save-fixture> ${POCKET_TEST_CORES} ${CMAKE_CURRENT_BINARY_DIR}/diagnostic.gba)
     add_test(NAME linux-display-host-test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_display_host.py
       $<TARGET_FILE:pokedaisy-linux> ${POCKET_TEST_CORES} ${CMAKE_CURRENT_BINARY_DIR}/diagnostic.gba)
-    set_tests_properties(linux-host-test linux-host-features linux-save-ui-test linux-display-host-test
-      PROPERTIES FIXTURES_REQUIRED diagnostics TIMEOUT 180)
+    add_test(NAME linux-cheats-menu-test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_host_cheat_ui.py
+      $<TARGET_FILE:pokedaisy-linux> ${POCKET_TEST_CORES} ${CMAKE_CURRENT_BINARY_DIR})
+    add_test(NAME linux-host-graphics-menu-test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_host_graphics_host.py
+      $<TARGET_FILE:pokedaisy-linux> ${POCKET_TEST_CORES} ${CMAKE_CURRENT_BINARY_DIR}/diagnostic.gba)
+    set_tests_properties(linux-host-test linux-host-features linux-save-ui-test linux-display-host-test linux-cheats-menu-test
+                         linux-host-graphics-menu-test PROPERTIES FIXTURES_REQUIRED diagnostics TIMEOUT 180)
   endif()
   if(CMAKE_CROSSCOMPILING)
     set(headless offscreen)
@@ -102,7 +118,8 @@ if(BUILD_TESTING)
     set(headless dummy)
   endif()
   if(POCKET_TEST_CORES AND NOT CMAKE_CROSSCOMPILING)
-    set_tests_properties(linux-host-test linux-host-features linux-save-ui-test linux-display-host-test PROPERTIES
-      ENVIRONMENT "SDL_VIDEODRIVER=${headless};SDL_AUDIODRIVER=dummy;SDL_RENDER_DRIVER=software")
+    set_tests_properties(linux-host-test linux-host-features linux-save-ui-test linux-display-host-test linux-cheats-menu-test
+                         linux-host-graphics-menu-test
+      PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=${headless};SDL_AUDIODRIVER=dummy;SDL_RENDER_DRIVER=software")
   endif()
 endif()

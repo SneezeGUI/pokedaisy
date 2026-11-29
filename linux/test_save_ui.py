@@ -3,7 +3,8 @@ from pathlib import Path
 import os, subprocess, sys, tempfile
 
 binary, fixture, cores, diagnostic = (Path(a).resolve() for a in sys.argv[1:5])
-base = dict(os.environ, POCKET_CORE_DIR=str(cores), SDL_AUDIODRIVER='dummy')
+# Absolute pointer fixtures use the original library geometry, not the configurable output preset.
+base = dict(os.environ, POCKET_CORE_DIR=str(cores), SDL_AUDIODRIVER='dummy', POCKET_WINDOW='512x384')
 base.setdefault('SDL_VIDEODRIVER', 'dummy')
 base.setdefault('SDL_RENDER_DRIVER', 'software')
 for key in ('POCKET_KEYS', 'POCKET_TEXT', 'POCKET_TEXT_CANCEL', 'POCKET_SAVE_TOUCH', 'POCKET_RESUME'):

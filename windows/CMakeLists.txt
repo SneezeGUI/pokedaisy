@@ -39,6 +39,11 @@ add_executable(PokeDaisy
   ../linux/cover_png.c
   ../linux/host_input.c
   ../linux/host_state.c
+  ../linux/host_cheats.c
+  ../linux/host_cheat_ui.c
+  ../linux/host_text.c
+  ../linux/host_video.c
+  ../linux/host_overlay.c
   ../linux/display_shader.c
   ../linux/save_tools.c
   ../linux/save_tools_ui.c

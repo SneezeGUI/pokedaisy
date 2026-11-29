@@ -25,6 +25,7 @@
 #include <unistd.h>
 
 #include "cover_png.h"
+#include "host_cheat_ui.h"
 #include "pd_fs.h"
 #include "pd_games.h"
 #include "pd_icons_gen.h"
@@ -83,6 +84,7 @@ static int faceColors; // BUTTON COLORS: 0 the app's (red A, yellow B, blue X, g
 static int selected, scroll, columns = 4, menuCursor, settingsCursor, settingsScroll, toolCursor;
 static const char *picked;
 static struct pd_linux_save_tools_ui *saveTools;
+static struct pd_host_cheat_ui *cheatTools;
 static char notice[96];
 static unsigned noticeUntil;
 static SDL_Thread *worker;
@@ -1015,6 +1017,40 @@ static void tools_close(int destination) {
   focus = F_GAMES;
 }
 
+static void cheat_notice(void *unused, const char *text) {
+  (void)unused;
+  fprintf(stderr, "Cheats: %s\n", text);
+  say(text);
+}
+
+static void cheats_close(void) {
+  if (!cheatTools)
+    return;
+  pd_host_cheat_ui_close(cheatTools);
+  cheatTools = NULL;
+  library_pause(false);
+  menuOpen = false;
+  page = P_GAMES;
+  focus = F_GAMES;
+}
+
+static void cheats_open(struct game *g) {
+  if (!g || !host || !host->cheat_master)
+    return;
+  struct pd_host_cheat_ui_host cheatHost = {
+      .platform = g->console == C_DS ? PD_HOST_CHEAT_DS : g->console == C_GBA ? PD_HOST_CHEAT_GBA : PD_HOST_CHEAT_GB,
+      .masterEnabled = host->cheat_master_value && host->cheat_master_value(host->edit_ctx),
+      .editText = host->edit_multiline,
+      .editCtx = host->edit_ctx,
+      .saveMaster = host->cheat_master,
+      .notice = cheat_notice,
+      .ctx = host->edit_ctx,
+  };
+  cheatTools = pd_host_cheat_ui_open(dataDir, g->path, g->title, &cheatHost);
+  if (cheatTools)
+    library_pause(true);
+}
+
 static void tools_open(int tool) {
   struct pd_linux_save_tools_ui_game supported[PD_LIBRARY_MAX];
   int count = 0, unsupported = 0;
@@ -1123,6 +1159,7 @@ void library_open(char *const *paths, int count, const char *data, const char *s
 }
 
 void library_close(void) {
+  cheats_close();
   tools_close(P_GAMES);
   if (worker) {
     SDL_AtomicSet(&stopWorker, 1);
@@ -1140,6 +1177,8 @@ void library_close(void) {
 void library_pause(bool paused) { SDL_AtomicSet(&pauseWorker, paused); }
 
 void library_tick(void) {
+  if (cheatTools)
+    return;
   if (saveTools) {
     pd_linux_save_tools_ui_tick(saveTools);
     return;
@@ -1260,7 +1299,7 @@ static void play(void) {
     picked = games[shown[selected]].path;
 }
 
-/* The game's B menu (PLAY / FAVORITE / CANCEL): A, or a click on its row. */
+/* The game's B menu (PLAY / FAVORITE / CHEATS / CANCEL): A, or a click on its row. */
 static void menu_choose(void) {
   if (selected < 0 || selected >= shownCount) {
     menuOpen = false;
@@ -1274,7 +1313,8 @@ static void menu_choose(void) {
     g->favSet = true;
     state_save();
     relist();
-  }
+  } else if (menuCursor == 2)
+    cheats_open(g);
   menuOpen = false;
 }
 
@@ -1314,6 +1354,13 @@ static void move_games(unsigned down) {
 void library_keys(unsigned down) {
   if (!down)
     return;
+  if (cheatTools) {
+    if (down & (LIB_START | LIB_MENU))
+      down = (down & ~(unsigned)(LIB_START | LIB_MENU)) | LIB_B;
+    if (pd_host_cheat_ui_keys(cheatTools, down))
+      cheats_close();
+    return;
+  }
   if (saveTools) {
     pd_linux_save_tools_ui_keys(saveTools, down);
     return;
@@ -1332,9 +1379,9 @@ void library_keys(unsigned down) {
   }
   if (menuOpen) {
     if (down & LIB_UP)
-      menuCursor = (menuCursor + 2) % 3;
+      menuCursor = (menuCursor + 3) % 4;
     if (down & LIB_DOWN)
-      menuCursor = (menuCursor + 1) % 3;
+      menuCursor = (menuCursor + 1) % 4;
     if (down & LIB_A)
       menu_choose();
     if (down & (LIB_B | LIB_START))
@@ -1453,6 +1500,8 @@ void library_keys(unsigned down) {
 }
 
 const char *library_picked(void) {
+  if (cheatTools)
+    return NULL;
   if (saveTools) {
     int result = pd_linux_save_tools_ui_picked(saveTools);
     if (result == 3)
@@ -1886,6 +1935,10 @@ static void draw_tools(struct pd_canvas *c) {
 }
 
 void library_draw(struct pd_canvas *c) {
+  if (cheatTools) {
+    pd_host_cheat_ui_draw(cheatTools, c);
+    return;
+  }
   if (saveTools) {
     pd_linux_save_tools_ui_draw(saveTools, c);
     return;
@@ -1917,7 +1970,7 @@ void library_draw(struct pd_canvas *c) {
 }
 
 int library_covers(struct lib_cover *out, int max) {
-  if (saveTools)
+  if (saveTools || cheatTools)
     return 0;
   int n = spotCount < max ? spotCount : max;
   memcpy(out, spots, (size_t)n * sizeof *out);
@@ -1953,11 +2006,11 @@ static int window(struct pd_canvas *c, int x, int y, int w, int h, const char *t
   return f;
 }
 
-bool library_dimmed(void) { return !saveTools && (menuOpen || closeAsk); }
+bool library_dimmed(void) { return !saveTools && !cheatTools && (menuOpen || closeAsk); }
 
 void library_draw_top(struct pd_canvas *c, uint32_t clear) {
   pd_fill(c, 0, 0, c->w, c->h, clear);
-  if (saveTools) {
+  if (saveTools || cheatTools) {
     if (SDL_GetTicks() < noticeUntil) {
       int w = pd_text_width(notice) + 24, h = 28, x = (c->w - w) / 2, y = c->h - M - h;
       int f = pd_title_box(c, x, y, w, h, PD_TITLE_FILL);
@@ -1985,11 +2038,11 @@ void library_draw_top(struct pd_canvas *c, uint32_t clear) {
   }
   if (menuOpen && selected < shownCount) {
     const struct game *g = &games[shown[selected]];
-    const char *rows[3] = {"PLAY", g->fav ? "UNFAVORITE" : "FAVORITE", "CANCEL"};
-    int w = 240, h = 2 * 6 + 24 + 3 * 24 + 4;
+    const char *rows[4] = {"PLAY", g->fav ? "UNFAVORITE" : "FAVORITE", "CHEATS", "CANCEL"};
+    int w = 240, h = 2 * 6 + 24 + 4 * 24 + 4;
     int x = (c->w - w) / 2, y = (c->h - h) / 2;
-    int f = window(c, x, y, w, h, g->title, rows, 3, menuCursor);
-    for (int i = 0; i < 3; i++)
+    int f = window(c, x, y, w, h, g->title, rows, 4, menuCursor);
+    for (int i = 0; i < 4; i++)
       hit_add(x + f + 2, y + f + 4 + 24 + i * 24, w - 2 * f - 4, 22, LIB_HIT_MENU, i);
   }
   if (closeAsk) {
@@ -2039,6 +2092,12 @@ static void wheel_games(int dir) {
 }
 
 void library_pointer(int x, int y, bool click, int wheel) {
+  if (cheatTools) {
+    pd_host_cheat_ui_pointer(cheatTools, x, y, click, wheel);
+    if (pd_host_cheat_ui_take_close_request(cheatTools))
+      cheats_close();
+    return;
+  }
   if (saveTools) {
     pd_linux_save_tools_ui_pointer(saveTools, x, y, click, wheel);
     return;
@@ -2064,7 +2123,7 @@ void library_pointer(int x, int y, bool click, int wheel) {
       return;
     }
     if (wheel) {
-      int n = menuOpen ? 3 : 2, dir = wheel > 0 ? -1 : 1;
+      int n = menuOpen ? 4 : 2, dir = wheel > 0 ? -1 : 1;
       for (int i = wheel > 0 ? wheel : -wheel; i > 0; i--)
         menuCursor = (menuCursor + dir + n) % n;
     }

@@ -54,7 +54,8 @@ jobs:
       - name: GBA core over armGBA (x86 + aarch64)
         run: |
           cmake -S libretro/armgba -B build/gba-x86 -DCMAKE_BUILD_TYPE=Release
-          cmake --build build/gba-x86 -j"$(nproc)" --target pokedaisy_gba_libretro
+          cmake --build build/gba-x86 -j"$(nproc)" --target pokedaisy_gba_libretro armgba-cheat-test
+          ctest --test-dir build/gba-x86 --output-on-failure -R '^armgba-cheat'
           sh libretro/test/check_exports.sh build/gba-x86/pokedaisy_gba_libretro.so
           cmake -S libretro/armgba -B build/gba-arm -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$PWD/libretro/aarch64.cmake"
           cmake --build build/gba-arm -j"$(nproc)" --target pokedaisy_gba_libretro

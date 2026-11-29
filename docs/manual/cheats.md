@@ -6,7 +6,7 @@ order: 5
 keywords: [gameshark, action replay, codebreaker, codes, cht, ar, ards, action replay ds, nds cheats, ds cheats, gs, money, shiny, walk through walls]
 ---
 
-Cheat codes let you skip a grind, try something the game normally won't allow, or get past a bug in a hack. PokeDaisy reads the classic GBA cheat devices: **GameShark**, **Action Replay** and **CodeBreaker**, and **Action Replay** codes for DS games. Game Boy games don't take cheats.
+Cheat codes let you skip a grind, try something the game normally won't allow, or get past a bug in a hack. PokeDaisy reads the classic GBA cheat devices: **GameShark**, **Action Replay** and **CodeBreaker**, and **Action Replay** codes for DS games. On Android, Game Boy games don't take cheats. The Linux program additionally supports Game Boy and Game Boy Color **GameShark**, **Game Genie** and **VBA** `AAAA:VV` codes through its own `CHEATS` menu; see [Cheats on Linux](linux.md#cheats).
 
 Cheats are off until you turn them on. You add codes on the top screen (that's where the keyboard is), and switch them on and off from either screen, live, while the game runs.
 
@@ -83,7 +83,7 @@ What a cheat already changed in your game stays changed, though. If a code gave 
 > [!WARNING]
 > A cheat can break a save, especially the ones that change items, Pokémon or story flags. PokeDaisy copies your save every time a game starts, so you can go back with `RESTORE BACKUP` in the game's library menu. See [Saves](saves.md).
 
-## Cheats and RetroAchievements
+## Cheats and RetroAchievements on Android
 
-While any cheat is loaded, achievements pause: nothing is checked and nothing unlocks. In a game with an achievement set you see a `CHEATS ON` notice when this happens, and the achievements tab is marked as paused. Turn every cheat off (or the master switch) and they carry on, with a `CHEATS OFF` notice. See [Achievements](achievements.md).
+On Android, while any cheat is loaded, achievements pause: nothing is checked and nothing unlocks. In a game with an achievement set you see a `CHEATS ON` notice when this happens, and the achievements tab is marked as paused. Turn every cheat off (or the master switch) and they carry on, with a `CHEATS OFF` notice. See [Achievements](achievements.md).
 

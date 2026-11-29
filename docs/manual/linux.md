@@ -217,19 +217,20 @@ and `HACKS`.
 | --- | --- |
 | D-pad | Moves through the games. Up from the top row reaches the views and the header's buttons, left reaches the rail. |
 | A | Plays the game. |
-| B | The game's menu: `PLAY`, `FAVORITE` or `UNFAVORITE`. |
+| B | The game's menu: `PLAY`, `FAVORITE` or `UNFAVORITE`, `CHEATS` and `CANCEL`. |
 | Y | `SETTINGS`. |
 | X | Switches between covers and a list. |
 | L, R | The previous or next view. |
 | START, or START and SELECT together, or Menu / Guide | Closes PokeDaisy (it asks first). |
 
 The header's first button sorts the games by name or by when you last played them; favorites always come first.
-`SETTINGS` holds `DARK MODE`, `THEME` and `ASPECT` (shared with the companion in your games) and the program's own
-`DISPLAY FILTER`, `FF SPEED`, `REWIND`, `AUTO RESUME`, `A/B BUTTONS`, `CONTROLLER` and `KEYBOARD`. The filter offers
-`OFF`, `LCD`, `SCANLINES`, `CRT`, `GBA COLOR` and `EDGE SMOOTH`. LCD keeps the legacy output mask; scanlines and
-edge smoothing use a bounded 2x core buffer, and CRT is capped at 2x rather than a full-window CPU buffer. `BUTTON COLORS` paints the button legend like your device's buttons:
-`RED A` (the app's colours) or `GREEN A` (green A, red B, blue X, yellow Y). `TOOLS` opens the save editor and
-save trading without leaving the app-style game list for normal browsing.
+`SETTINGS` holds `DARK MODE`, `THEME` and `ASPECT` (shared with the companion in your games), the program's own
+`FILTER`, `FF SPEED`, `REWIND`, `AUTO RESUME`, `A/B BUTTONS`, `CONTROLLER`, `KEYBOARD`, `CHEATS`, `GAME OVERLAY`,
+`GRID`, `SMOOTHING`, `GBA COLORS`, `UNLIT`, `ASPECT PLACEMENT`, `FINAL SCALE`, `WINDOW`, `OUTPUT`, `VSYNC`,
+`FPS / CPU` and `GAME SPEED`. The `CHEATS` row here changes the master switch; use a game's B menu to edit its list.
+`BUTTON COLORS` paints the button legend like your device's buttons: `RED A` (the app's colours) or `GREEN A`
+(green A, red B, blue X, yellow Y). `TOOLS` opens the save editor and save trading without leaving the app-style
+game list for normal browsing.
 
 ### Save editor and trade saves
 
@@ -257,6 +258,86 @@ Delete a file in `covers` to have that game looked up again.
 
 **Filling the screen.** Games start on `EXPAND`, the picture rebuilt out to the screen's edges. `ASPECT` in `SETTINGS`
 (or the companion's) switches back to `ORIGINAL`.
+
+## Cheats
+
+Open a game's list from the game list with B, then choose `CHEATS`. In a running game, open the host menu and choose
+`CHEATS` there. Both open the same editor for that exact ROM.
+
+`MASTER CHEATS` starts `OFF`. No code reaches the core until both this master switch and the individual cheat are
+`ON`; turning the master off clears the core's codes without throwing away each cheat's own setting. The master is
+kept in `DATA/host.ini`. Each game's list is kept in the Android-compatible mGBA format at
+`DATA/cheats/NNNNNNNN.cheats`, where `NNNNNNNN` is the ROM's eight-digit lowercase CRC32, not its file name. Renaming
+a ROM therefore keeps its list, while changing its bytes selects a different list. `DATA` is the data folder chosen
+at launch.
+
+A typed or pasted cheat starts `ON` after every line passes validation. Imported cheats always start `OFF`, even if
+the source file says they were enabled. To import, put RetroArch `.cht` or mGBA `.cheats` files in
+`DATA/cheats/import`, then choose `IMPORT FROM DATA/cheats/import` and select a file. Empty files and files over
+1 MiB are rejected. Duplicates are not added again; valid cheats from a partly invalid file come in, and the result
+reports duplicates and bad cheats.
+
+With a controller, use the D-pad to choose a row and A to activate it, toggle the master or a cheat, or import the
+selected file. Y opens `ADD CHEAT` directly. X on a cheat opens its removal page; choose `REMOVE PERMANENTLY` and
+press A to confirm, or B to keep it. B goes back from the other pages. On the GBA add page, Left/Right or A on `TYPE`
+cycles `AUTO`, `GAMESHARK`, `ACTION REPLAY` and `CODEBREAKER`.
+
+`NAME` and `CODE` open the keyboard editor. For a multiline code, Enter inserts a new line, Ctrl+Enter accepts the
+text, Escape cancels and Backspace deletes. Accepting the text returns to the add page: choose `VALIDATE AND SAVE`
+to save it. The single-line name editor uses Enter to accept and Escape to cancel.
+
+The accepted formats and their limits depend on the console:
+
+- **GB/GBC (Linux, beyond Android's cheat support):** eight-digit GameShark codes, Game Genie `XXX-XXX` and
+  `XXX-XXX-XXX`, and VBA `AAAA:VV` RAM writes. There is no `TYPE` row.
+- **GBA:** GameShark (including the Action Replay v1/v2 format), Action Replay v3 and CodeBreaker. The editor checks
+  strict line syntax only. Saving a code does **not** prove that the armGBA engine accepts its instructions,
+  encryption or behavior, so a syntactically valid cheat can still fail or be unsupported.
+- **DS:** Action Replay DS, as lines containing two eight-digit hexadecimal words. DSperate runs the supported
+  Action Replay instructions at VBlank, but C2 native-code injection and C4 self-modifying-code forms are not
+  supported; malformed instructions, unsupported operations and runaway loops can stop a code. Word-pair syntax
+  validation is not a guarantee that every Action Replay code works.
+
+> [!WARNING]
+> Cheats can corrupt a save, particularly codes that change items, Pokémon or story flags. Keep your own backup
+> before experimenting. The Linux host makes its normal save backup before a game opens (in
+> `saves/pokedaisy-backups`, newest 10 kept), but that does not make a cheat safe or undo changes already saved.
+
+## Display, output and speed
+
+The library's `SCREEN` settings and the in-game host menu expose the same host graphics controls. `FILTER`, `GRID`,
+`SMOOTHING`, `GBA COLORS` and `UNLIT` are independent settings, not one combined filter choice. The CPU passes stack
+in this order: GBA color correction, smoothing, unlit-screen effect, then the selected filter.
+
+| Setting | Choices and behavior |
+| --- | --- |
+| `FILTER` | `NONE` (default), `LCD`, `LCD PAPER`, `SCANLINES` or `CRT`. |
+| `GRID` | `MEDIUM` (default), `SOFT` or `STRONG`; controls the LCD/LCD Paper grid strength. |
+| `SMOOTHING` | `OFF` (default), `SCALE2X`, `XBR`, `XBRZ` or `SCALEFX`; reshapes pixel-art edges before the later passes. |
+| `GBA COLORS` | `OFF` (default) or `ON`; applies the GBA color transform independently of the filter. |
+| `UNLIT` | `OFF` (default) or `ON`; simulates an unlit GBA screen and can be combined with the other passes. |
+| `ASPECT PLACEMENT` | `FIT` (default) preserves aspect at any scale; `ORIGINAL` centers the source at 1:1 and can crop it; `INTEGER` uses the largest whole scale that fits, falling back to `FIT` when the source is larger than the output; `STRETCH` fills the output without preserving aspect. |
+| `FINAL SCALE` | `NEAREST` (default) or `LINEAR`, applied by SDL to the final source-to-window scale, independently of the CPU effects. |
+| `GAME OVERLAY` | `OFF` (default), the procedural `DAISY` border or the plain dark `BEZEL`, drawn around the placed game without covering it. |
+| `FPS / CPU` | `OFF` (default) or `ON`; shows emulated (`EMU`) and presented (`OUT`) FPS plus average active CPU work in milliseconds, not a whole-system CPU percentage. |
+
+These effects use bounded CPU intermediate buffers rather than a full-window chain for every pass. Heavy smoothing,
+lighting and filter combinations are still **not guaranteed to sustain 60 FPS**; use the `FPS / CPU` readout to check
+both emulation and presentation on your device.
+
+`WINDOW` chooses `WINDOWED` or `FULLSCREEN`. `OUTPUT` chooses `1280 x 720 @ 60 Hz`, `1920 x 1080 @ 60 Hz` (the
+default), `2560 x 1440 @ 60 Hz` or `3840 x 2160 @ 60 Hz`. In a window it sets the window size; fullscreen asks SDL
+for the closest supported display mode. `VSYNC` is `AUTO` by default: it uses refresh pacing when the display and
+renderer support a suitable rate and timer pacing otherwise. `OFF` disables vertical sync. Neither the output preset
+nor VSYNC is a 60 FPS performance guarantee.
+
+`GAME SPEED` offers `0.25x`, `0.5x`, `1x` (default), `1.5x`, `2x`, `3x` and `4x`. Held fast-forward has its own
+`FF SPEED`: `1.5x`, `2x`, `3x`, `4x`, `5x`, `6x`, `8x`, `10x` or `MAX` (default). Actual speed still depends on the
+core and device keeping up.
+
+Linux currently has only the two built-in borders above: **RetroArch overlay import is not implemented**. The Linux
+DS core is DSperate, and **high-resolution internal 3D and DS CPU boost are not implemented** there. In particular,
+`OUTPUT` is the host's window/display resolution, not the DS game's internal 3D resolution.
 
 ## Moving a save you already have
 
@@ -339,8 +420,12 @@ pauses while it's open.
 | `UNDO SAVE`, `UNDO LOAD` | Restore the slot's previous contents, or the live state from before the last load. |
 | `AUTO RESUME` | Save a separate state on clean exit and resume only while its battery image matches. |
 | `REWIND` | `ON` keeps the last 20 seconds or so to rewind through. |
-| `FF SPEED` | How fast fast-forward goes: `MAX`, or 2x to 8x. |
-| `DISPLAY FILTER` | `OFF`, `LCD`, `SCANLINES`, `CRT`, `GBA COLOR` or `EDGE SMOOTH`, processed at source size (CRT at most 2x). |
+| `FF SPEED`, `GAME SPEED` | Fast-forward and normal-play speed choices; see [Display, output and speed](#display-output-and-speed). |
+| `FILTER`, `GRID`, `SMOOTHING`, `GBA COLORS`, `UNLIT` | Independent stackable CPU display effects. |
+| `ASPECT PLACEMENT`, `FINAL SCALE` | Game placement and nearest/linear final output scaling. |
+| `WINDOW`, `OUTPUT`, `VSYNC`, `FPS / CPU` | Window/fullscreen and output preset, vertical sync, and performance readout. |
+| `GAME OVERLAY` | `OFF`, `DAISY` or `BEZEL`. |
+| `CHEATS` | Opens the current ROM's cheat editor and master switch (off by default). |
 | `A/B BUTTONS` | `NORMAL` or `SWAPPED`, for devices whose A and B are the other way round. |
 | `QUIT` | Leave the game (`QUIT TO GAME LIST` when you picked it from the list). It asks first. |
 

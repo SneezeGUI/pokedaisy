@@ -8,7 +8,7 @@ the HUD, the quick menu (PC, FLY, TAKE OFF, FLASH, REPEL, BIKE, WILD ENCOUNTERS)
 own, the same as on any other frontend, and a change to them reaches this executable with the next core build.
 
 The host owns what a frontend owns: input, sound, pacing, the battery save and its backups, save states,
-fast-forward, rewind, the LCD mask and the game list.
+fast-forward, rewind, independent CPU display effects, built-in borders, per-ROM cheats and the game list.
 
 The step-by-step install guide for players is [INSTALL.md](INSTALL.md), in every language the app has: [日本語](INSTALL.ja.md),
 [한국어](INSTALL.ko.md), [Français](INSTALL.fr.md), [Deutsch](INSTALL.de.md), [Italiano](INSTALL.it.md),
@@ -51,6 +51,9 @@ RESUME publishes a content-hashed state/battery commit only while its battery im
 are rejected. `--import-save FILE` (also `--restore-save FILE`) validates and atomically replaces a battery save after
 its normal backup, and marks stale resume data fresh. The companion's settings are the core's, in
 DATA/saves/pokedaisy/settings.ini (an older DATA/settings.ini is copied there once). The host's own are DATA/host.ini.
+Cheat lists use the Android-compatible mGBA format in DATA/cheats/<eight-lowercase-CRC32-digits>.cheats, keyed by the
+CRC32 of the streamed ROM bytes rather than its file name. The master switch is the separate `cheats_enabled` setting
+in DATA/host.ini and defaults to OFF. Imports are discovered from DATA/cheats/import; an empty list removes the store.
 
 ## Controls and display
 
@@ -59,14 +62,57 @@ Keyboard: arrows, Z=A, X=B, Enter=Start, Backspace=Select, Q/E=L/R, 1/2=L2/R2, 3
 Escape=the host menu. Every action can be rebound in KEYBOARD. The core's own controls work as on any frontend: X opens
 the companion, L3 the quick menu (each can be rebound in the companion's SETTINGS; F, the Y key, still opens it).
 
-START+SELECT (or the controller's Guide / Menu button, or Escape) opens the host menu over the game: RESUME, SAVE
-STATE, LOAD STATE, HOTKEYS, KEYBOARD, CONTROLLER, STATE SLOTS, UNDO SAVE, UNDO LOAD, AUTO RESUME, REWIND (keeps the
-last ~20 s while on, in a 32 MB budget: `POCKET_REWIND_MB`), FF SPEED (MAX, or 2x to 8x), DISPLAY FILTER, A/B BUTTONS
-and QUIT (QUIT TO GAME LIST when the game came from the list). DISPLAY FILTER offers OFF, LCD, SCANLINES, CRT, GBA
-COLOR and EDGE SMOOTH. LCD keeps the legacy output-space mask. Scanlines and edge smoothing use a bounded 2x core
-buffer; CRT is capped at 2x too, and SDL performs final scaling. Filters and thumbnails read the host's callback-owned
-frame copy, never SDL's write-only texture storage. The default OFF path is unchanged. Fast-forward is the FAST FORWARD
-hotkey's, while held. `POCKET_MENU_COMBO=off` reserves START+SELECT for PortMaster's exit. The game pauses in the menu.
+START+SELECT (or the controller's Guide / Menu button, or Escape) opens the host menu over the game. It contains
+state/slot and undo actions, HOTKEYS, KEYBOARD, CONTROLLER, AUTO RESUME, REWIND (last ~20 s while on, in a 32 MB
+budget: `POCKET_REWIND_MB`), the cheat, graphics, output and speed controls below, A/B BUTTONS and QUIT (QUIT TO GAME
+LIST when the game came from the list). The game pauses in the menu. `POCKET_MENU_COMBO=off` reserves START+SELECT
+for PortMaster's exit. Fast-forward is the FAST FORWARD hotkey's, while held.
+
+### Cheats
+
+B on a library game opens PLAY / FAVORITE / CHEATS / CANCEL; the in-game host menu also has CHEATS. Library SETTINGS
+has the master CHEATS switch, while the editor's first row is MASTER CHEATS. The master defaults to OFF and gates all
+per-game entries. A typed/pasted, fully valid entry starts ON. Imports always start OFF regardless of source flags,
+are de-duplicated by name and normalized lines, and accept only nonempty RetroArch .cht or mGBA .cheats files of at
+most 1 MiB. Copy candidates into DATA/cheats/import, choose IMPORT FROM DATA/cheats/import, then select one; valid
+entries from a partly invalid file are merged and bad/duplicate counts are reported. Saves are atomic, and a failed
+save leaves the running list unchanged.
+
+The editor uses D-pad + A for navigation/toggle/import, Y for ADD CHEAT, X for the confirmed removal page and B for
+back. GBA TYPE cycles AUTO / GAMESHARK / ACTION REPLAY / CODEBREAKER. NAME and CODE use SDL text input: the code
+editor is multiline, Enter inserts a newline, Ctrl+Enter accepts, Escape cancels and Backspace deletes; VALIDATE AND
+SAVE then commits the entry. The normal pre-open battery backup still runs, but players should keep their own backup
+because cheats can persistently corrupt saved progress.
+
+GB/GBC validation and the mGBA engine accept eight-digit GameShark, Game Genie (`XXX-XXX` or `XXX-XXX-XXX`) and exact
+VBA `AAAA:VV` RAM writes; this is Linux support beyond Android, whose GB games do not take cheats. GBA accepts
+GameShark/Action Replay/CodeBreaker line shapes, but host validation is deliberately syntax-only: acceptance is not
+an armGBA engine-compatibility guarantee. DS accepts Action Replay word pairs. DSperate runs supported operations at
+VBlank, rejects C2 native-code injection and C4 self-modifying code, and can stop malformed or runaway codes, so
+word-pair validation is not a universal DS compatibility claim either.
+
+### Graphics, output and pacing
+
+FILTER (NONE / LCD / LCD PAPER / SCANLINES / CRT), GRID (MEDIUM / SOFT / STRONG), SMOOTHING (OFF / SCALE2X / XBR /
+XBRZ / SCALEFX), GBA COLORS and UNLIT are independent persisted settings. Their CPU order is GBA COLORS -> SMOOTHING
+-> UNLIT -> FILTER. The old combined GBA COLOR and EDGE SMOOTH settings migrate to the corresponding independent
+passes. Plain legacy LCD retains its output-space path; other active combinations use bounded source multiples (up
+to 3x), not an unbounded full-window CPU chain. Filters and thumbnails read the host's callback-owned frame copy,
+never SDL's write-only texture storage, and SDL performs final scaling. Heavy CPU effect stacks are not guaranteed
+to sustain 60 FPS.
+
+ASPECT PLACEMENT offers FIT (aspect-preserving), ORIGINAL (centered 1:1, possibly cropped), INTEGER (largest whole
+scale, with FIT fallback when too large) and STRETCH. FINAL SCALE independently selects NEAREST or LINEAR. GAME
+OVERLAY provides OFF and the procedural DAISY and BEZEL borders around the actual game viewport; RetroArch overlay
+import is not implemented. The default output preset is 1920x1080 at 60 Hz, alongside 720p60, 1440p60 and 2160p60;
+WINDOW switches windowed/fullscreen and OUTPUT sizes the window or asks fullscreen SDL for the closest mode. This is
+output resolution only, not internal DS 3D resolution. DSperate high-resolution 3D and DS CPU boost are not
+implemented.
+
+VSYNC is AUTO by default or OFF. AUTO follows the display containing the window, uses compatible refresh pacing and
+falls back to a timer when unavailable or when the renderer does not actually wait. GAME SPEED offers 0.25x, 0.5x,
+1x (default), 1.5x, 2x, 3x and 4x. FF SPEED offers 1.5x, 2x, 3x, 4x, 5x, 6x, 8x, 10x and MAX (default). FPS / CPU
+shows separate emulated and presented rates plus average active CPU work in milliseconds, not system CPU usage.
 
 Hold SELECT and press R2 to fast-forward, or L2 to rewind when enabled. A plain SELECT tap reaches the game on release.
 HOTKEYS rebinds speed, rewind, states, undo and slot switching; B cancels and SELECT clears an action. CONTROLLER
@@ -81,16 +127,17 @@ PortMaster sets for the device it runs on). An unmapped device is named in the l
 mapping. It is otherwise ignored unless you explicitly set `POCKET_RAW_TRIMUI=1`, which enables the TrimUI raw button
 layout.
 
-`POCKET_FULLSCREEN=1` uses SDL's current display mode. The host tells the core the screen's size (its
-`pokedaisy_panel` option), so the core picks its canvas for that screen (EXPAND at the game's whole scale, each ZOOM
-step one whole scale further out, the
-companion at the largest whole scale keeping 320x240: 320x240 on 640x480, 426x240 on 1280x720, 341x256 on 1024x768,
-480x270 on 1920x1080, the DS core's companion too), and the host shows the frame at the largest whole scale that
-fits, centred. `POCKET_WINDOW=WxH` opens the window at a device's panel size instead (1280x800, 1280x720, 640x480,
-720x720 ...), to try a layout on a desktop. The screen paces the game when it runs at 58-62 Hz and presents wait for
-it, else a timer does; the sound is resampled a little faster or slower to keep up. Audio-device failure is logged
-and leaves silent gameplay available; the device is reopened when it comes back. `POCKET_PERF=1` logs frame timings
-every 5 s. `POCKET_KEYS="TICK:KEY[:HOLD],..."` presses keys by loop tick, for tests (`test_host.py`).
+`POCKET_FULLSCREEN=1` starts in SDL's current display mode before the selected output preset is applied. The host
+tells the core the screen's size (its `pokedaisy_panel` option), so the core picks its canvas for that screen (EXPAND
+at the game's whole scale, each ZOOM step one whole scale further out, the companion at the largest whole scale
+keeping 320x240: 320x240 on 640x480, 426x240 on 1280x720, 341x256 on 1024x768, 480x270 on 1920x1080, the DS core's
+companion too). The host then places that frame with ASPECT PLACEMENT and FINAL SCALE as described above.
+`POCKET_WINDOW=WxH` overrides only initial window creation (1280x800, 1280x720, 640x480, 720x720 ...), to try a
+layout on a desktop; later menu choices use the selected preset. A compatible screen paces the game (58-62 Hz
+directly, or a near-integer refresh multiple), else a timer does; the sound is resampled a little faster or slower
+to keep up. Audio-device failure is logged and leaves silent gameplay available; the device is reopened when it
+comes back. `POCKET_PERF=1` logs separate emulated/presented rates and core/present work every 5 s.
+`POCKET_KEYS="TICK:KEY[:HOLD],..."` presses keys by loop tick, for tests (`test_host.py`).
 
 ## PortMaster (ROCKNIX, Knulli, muOS ...)
 
@@ -145,14 +192,56 @@ controls, readable display, audio, in-game saves, state load, exit and firmware 
 
 ## Tests and CI artifacts
 
-CTest runs the save-mapping and error-injection tests, controller/state unit and diagnostic integration tests, the standalone
-`linux-save-tools-test` and `linux-display-shader-test` modules (the latter accepts `--benchmark`), package and PortMaster
-launcher checks and, with `POCKET_TEST_CORES` set, `linux-host-test`, `linux-host-features`, `linux-save-ui-test` and
-`linux-display-host-test` (synthetic controller/state, Gen 3 editor/trade, and actual display-pixel flows): the real binary, headless, on original GB / GBA / DS diagnostic programs
-(`make_diagnostic.py` and `dsperate/make_diagnostic.py`). The GB one writes a battery-save marker, which has to reach DATA/saves and be
-backed up on the next run. The GBA and DS diagnostics fill their screens red and green. The test launches DS from
-the game list, saves a state, and checks that L2 opens the Companion. Unsupported ROM extensions are refused. The diagnostics contain no commercial ROM or game data. The companion, HUD, quick menu
-and EXPAND are the cores' and are tested there (`libretro/test/`, `libretro/armgba/README.md`).
+With `POCKET_TEST_CORES` set on a native (not cross-compiling) build, CTest currently registers **22 host entries**.
+This inventory is not a claim that all 22 pass on every working tree:
+
+```text
+linux-io-test
+linux-wild-test
+linux-input-test
+linux-state-test
+linux-display-shader-test
+linux-host-video-test
+linux-host-overlay-test
+linux-save-tools-test
+linux-cheats-model-test
+linux-cheats-ui-test
+linux-host-text-test
+linux-host-graphics-policy
+package-smoke
+portmaster-launcher
+diagnostic-roms
+diagnostic-nds
+linux-host-test
+linux-host-features
+linux-save-ui-test
+linux-display-host-test
+linux-cheats-menu-test
+linux-host-graphics-menu-test
+```
+
+The eight additions since the earlier 14-entry inventory are `linux-host-video-test`, `linux-host-overlay-test`,
+`linux-cheats-model-test`, `linux-cheats-ui-test`, `linux-host-text-test`, `linux-host-graphics-policy`,
+`linux-cheats-menu-test` and `linux-host-graphics-menu-test`. The first twelve entries cover save mapping/error
+injection, controller/state, display pixels (`linux-display-shader-test` also accepts `--benchmark`), video/pacing, overlay
+pixels, save tools, cheat storage/UI/text and graphics policy; `package-smoke` and `portmaster-launcher` check the
+packages and launcher.
+
+The final six entries run the real binary headlessly with the staged cores on original GB / GBA / DS diagnostic
+programs (`make_diagnostic.py` and `dsperate/make_diagnostic.py`): synthetic controller/state, Gen 3 editor/trade,
+display-pixel, cheat-menu and graphics-menu flows. `diagnostic-roms` and `diagnostic-nds` set up their fixtures. The
+GB diagnostic writes a battery-save marker, which has to reach DATA/saves and be backed up on the next run. The GBA
+and DS diagnostics fill their screens red and green. The host test launches DS from the game list, saves a state and
+checks that L2 opens the Companion. Unsupported ROM extensions are refused. The diagnostics contain no commercial
+ROM or game data. The companion, HUD, quick menu and EXPAND belong to the cores and have their own tests
+(`libretro/test/`, `libretro/armgba/README.md`).
+
+To run only the eight new entries (plus the two diagnostic fixtures required by the integration tests):
+
+```sh
+ctest --test-dir build/host --output-on-failure \
+  -R '^(linux-host-video-test|linux-host-overlay-test|linux-cheats-model-test|linux-cheats-ui-test|linux-host-text-test|linux-host-graphics-policy|linux-cheats-menu-test|linux-host-graphics-menu-test)$'
+```
 
 The workflow builds and tests x86_64 (Ubuntu 22.04, so the package needs glibc 2.35 at most) and AArch64 (the host
 under QEMU), builds all three cores for each, and uploads the packages with the cores, license notices and source

@@ -11,6 +11,8 @@
 #define retro_run ds_run
 #define retro_reset ds_reset
 #define retro_unserialize ds_unserialize
+#define retro_cheat_reset ds_cheat_reset
+#define retro_cheat_set ds_cheat_set
 #include "src/libretro.cpp"
 #undef retro_set_environment
 #undef retro_set_video_refresh
@@ -22,6 +24,8 @@
 #undef retro_run
 #undef retro_reset
 #undef retro_unserialize
+#undef retro_cheat_reset
+#undef retro_cheat_set
 #include "companion.h"
 #include "companion_ui.h"
 #include "battle_strip.h"
@@ -190,6 +194,72 @@ void submit(const uint32_t* px,unsigned w,unsigned h){
   for(unsigned i=0;i<w*h;++i)pixels[i]=ds_rgb565(px[i]);
   if(perfOn)perfConvert+=perf_now()-c0;
   show(pixels,w,h,w*2);
+}
+
+std::vector<ds::cheat::Code> userCheats;
+bool install_cheats(const std::vector<ds::cheat::Code>& users=userCheats) {
+  if(!nds)return true;
+  try{
+    std::vector<ds::cheat::Code> combined;
+    combined.reserve(analog_cheats.codes.size()+users.size());
+    for(auto code:analog_cheats.codes){code.enabled=analog_on&&code.enabled;combined.push_back(std::move(code));}
+    for(const auto& code:users)if(!code.words.empty())combined.push_back(code);
+    // Analog codes stay at their original indices: the engine's journal owns
+    // those indices, and only a reset or a state load may clear that journal.
+    nds->cheats.codes.swap(combined);
+    return true;
+  }catch(const std::exception& e){
+    log(RETRO_LOG_WARN,"PokeDaisy DS: couldn't install cheats: %s\n",e.what());
+  }catch(...){log(RETRO_LOG_WARN,"PokeDaisy DS: couldn't install cheats\n");}
+  return false;
+}
+bool parse_cheat(const char* text,ds::cheat::Code& code) {
+  if(!text)return false;
+  auto separator=[](char c){return c=='+'||c==' '||c=='\t'||c=='\r'||c=='\n'||c=='\f'||c=='\v';};
+  std::vector<uint32_t> words;
+  const char* at=text;
+  while(*at){
+    while(*at&&separator(*at))++at;
+    if(!*at)break;
+    const char* word=at;
+    while(*at&&!separator(*at))++at;
+    if(at-word!=8)return false;
+    uint32_t value=0;
+    for(const char* p=word;p<at;++p){
+      const unsigned digit=*p>='0'&&*p<='9'?unsigned(*p-'0'):*p>='a'&&*p<='f'?unsigned(*p-'a'+10):
+        *p>='A'&&*p<='F'?unsigned(*p-'A'+10):16;
+      if(digit==16)return false;
+      value=value*16+digit;
+    }
+    words.push_back(value);
+  }
+  if(words.empty()||(words.size()&1))return false;
+  code.words=std::move(words);
+  return true;
+}
+void set_cheat(unsigned index,bool enabled,const char* text) {
+  try{
+    ds::cheat::Code code;
+    if(!parse_cheat(text,code)){
+      log(RETRO_LOG_WARN,"PokeDaisy DS: cheat %u isn't a sequence of eight-digit Action Replay word pairs\n",index);
+      return;
+    }
+    code.name=std::to_string(index);code.enabled=enabled;
+    auto next=userCheats;
+    const size_t at=index;
+    if(at>=next.max_size())return;
+    if(at>=next.size())next.resize(at+1);
+    next[at]=std::move(code);
+    // Parse, grow and install before changing the retained list. A rejected
+    // code or an allocation failure leaves both old lists untouched.
+    if(install_cheats(next))userCheats.swap(next);
+  }catch(const std::exception& e){
+    log(RETRO_LOG_WARN,"PokeDaisy DS: couldn't set cheat %u: %s\n",index,e.what());
+  }catch(...){log(RETRO_LOG_WARN,"PokeDaisy DS: couldn't set cheat %u\n",index);}
+}
+void reset_cheats() {
+  const std::vector<ds::cheat::Code> none;
+  if(install_cheats(none))userCheats.clear();
 }
 
 uint32_t read32(uint32_t a) {
@@ -1211,6 +1281,8 @@ RETRO_API void retro_set_environment(retro_environment_t cb){pd_ds::environment=
   cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS,const_cast<retro_input_descriptor*>(d));}
 RETRO_API void retro_set_video_refresh(retro_video_refresh_t cb){pd_ds::video=cb;ds_set_video_refresh(pd_ds::present);}
 RETRO_API void retro_set_input_state(retro_input_state_t cb){pd_ds::input=cb;ds_set_input_state(pd_ds::filtered_input);}
+RETRO_API void retro_cheat_reset(){pd_ds::reset_cheats();}
+RETRO_API void retro_cheat_set(unsigned index,bool enabled,const char* code){pd_ds::set_cheat(index,enabled,code);}
 RETRO_API void retro_get_system_info(retro_system_info* info){ds_get_system_info(info);info->library_name="PokeDaisy DS";info->library_version="0.4-one-screen";}
 RETRO_API void retro_get_system_av_info(retro_system_av_info* info){
   ds_get_system_av_info(info);
@@ -1225,6 +1297,7 @@ RETRO_API bool retro_load_game(const retro_game_info* info){
     if(ms>0 && ms<=17)pd_ds::frameBudget=ms;
   }
   if(!ds_load_game(info))return false;
+  if(!pd_ds::install_cheats()){ds_unload_game();return false;}
   // Read for the hash and the companion's art: a game too big for memory (or not a file) leaves the companion off
   // rather than throwing out of a C entry point.
   std::vector<uint8_t> rom;
@@ -1284,6 +1357,9 @@ RETRO_API bool retro_unserialize(const void* data,size_t n){
     if(!dirty)nds->cart->clear_sram_dirty();
     if(sram.data()!=frontendSave)log(RETRO_LOG_WARN,"PokeDaisy DS: the save buffer moved on a state load\n");
   }
+  // The state carries the journal, not the frontend's current cheat list.
+  // Reinstall that list without forgetting the journal the state just loaded.
+  if(ok&&!pd_ds::install_cheats())return false;
   if(ok){pd_ds::reset_skip();pd_ds::noticeFrames=0;pd_ds::shell.battle={};pd_ds::shell.update_battle();pd_ds::stageReady=false;pd_ds::restoreGrace=4;pd_ds::set_wild_rates();}
   if(ok){pd_ds::clear_hud_focus();pd_ds::clear_field_actions();pd_ds::flyJob={};pd_ds::flyPicker=pd_ds::heldQuickConfirm=false;pd_ds::companion=pd_ds::quickOpen=false;pd_ds::shell.picker=-1;pd_ds::shell.summary=false;pd_ds::shell.details=false;pd_ds::shell.dexEntry=0;pd_ds::shell.guideLoadedPage=-1;pd_ui_guide_reset(&pd_ds::shell.frame);pd_ds::shell.placeRow=pd_ds::shell.mapAction=-1;pd_ds::screen_override=0;pd_ds::snapshot={};pd_ds::repelFull=0;pd_ds::tick=0;pd_ds::scene.reset();pd_ds::arrangement={};pd_ds::manualTouch=pd_ds::fieldValid=pd_ds::fieldMenuFlow=false;pd_ds::companionHold=0;}
   return ok;

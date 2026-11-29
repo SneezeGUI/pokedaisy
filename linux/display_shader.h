@@ -18,13 +18,45 @@ enum pocket_display_shader_mode {
   POCKET_DISPLAY_SHADER_SCANLINES,
   POCKET_DISPLAY_SHADER_CRT,
   POCKET_DISPLAY_SHADER_GBA_COLOR,
-  POCKET_DISPLAY_SHADER_EDGE_SMOOTH
+  POCKET_DISPLAY_SHADER_EDGE_SMOOTH,
+  POCKET_DISPLAY_SHADER_LCD_PAPER
 };
 
+enum pocket_display_shader_smoothing {
+  POCKET_DISPLAY_SHADER_SMOOTHING_OFF = 0,
+  POCKET_DISPLAY_SHADER_SMOOTHING_SCALE2X,
+  POCKET_DISPLAY_SHADER_SMOOTHING_XBR,
+  POCKET_DISPLAY_SHADER_SMOOTHING_XBRZ,
+  POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX
+};
+
+enum pocket_display_shader_grid_strength {
+  /* Zero is MEDIUM so a zero-initialized extended config retains the original LCD appearance. */
+  POCKET_DISPLAY_SHADER_GRID_MEDIUM = 0,
+  POCKET_DISPLAY_SHADER_GRID_SOFT,
+  POCKET_DISPLAY_SHADER_GRID_STRONG
+};
+
+/* Kept at its original size for source and ABI compatibility with existing callers. */
 struct pocket_display_shader_config {
   enum pocket_display_shader_mode mode;
   /* Apply the GBA colour transform before the selected mode. GBA_COLOR never applies it twice. */
   bool gba_colors;
+};
+
+/* Independent passes run in Android order: GBA COLORS -> SMOOTHING -> UNLIT -> FILTER (mode).
+ * EDGE_SMOOTH remains the legacy direct Scale2x mode; with any other extended pass enabled it
+ * selects Scale2x when smoothing is OFF. GBA_COLOR and EDGE_SMOOTH are not additional filters.
+ * XBR renders at the largest per-axis integer source multiple fitting the requested output.
+ * XBRZ renders at the requested size, or that integer multiple for a prescaled LCD/scanline filter.
+ * ScaleFX executes all five asset passes at a fixed 3x; Scale2x executes its fixed 2x algorithm.
+ * Intermediate pictures are linearly resampled only where Android's pass chain does so. */
+struct pocket_display_shader_config_ex {
+  enum pocket_display_shader_mode mode;
+  bool gba_colors;
+  enum pocket_display_shader_smoothing smoothing;
+  bool unlit_screen;
+  enum pocket_display_shader_grid_strength grid_strength;
 };
 
 /* pixels are R, G, B, A bytes, top row first. stride is bytes, not pixels. */
@@ -44,12 +76,15 @@ enum pocket_display_shader_result {
 struct pocket_display_shader;
 
 struct pocket_display_shader *pocket_display_shader_create(struct pocket_display_shader_config config);
+struct pocket_display_shader *
+pocket_display_shader_create_ex(struct pocket_display_shader_config_ex config);
 void pocket_display_shader_destroy(struct pocket_display_shader *shader);
 
 /* Resize and render into storage owned by shader. The input is read synchronously and never retained.
  * src_stride includes any row padding. Output is tightly packed and has the requested dimensions.
  * On success, out remains valid until the next process call or destroy. On failure, out is zeroed.
- * Input must not overlap shader's current output. Rendering may upscale or downscale. */
+ * Input must not overlap shader's current output. Rendering may upscale or downscale.
+ * Extended modes reject an intermediate dimension above MAX_DIMENSION before reading input. */
 enum pocket_display_shader_result
 pocket_display_shader_process(struct pocket_display_shader *shader, const void *src, size_t src_width,
                               size_t src_height, size_t src_stride, size_t dst_width, size_t dst_height,

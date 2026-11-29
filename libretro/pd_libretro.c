@@ -8,6 +8,9 @@
 #include <arm_neon.h>
 #endif
 #include "pd_backend.h"
+#ifndef PD_ARMGBA
+#include "pd_cheats.h"
+#endif
 
 #include "field_items.h"
 #include "flash.h"
@@ -39,6 +42,8 @@
 #include "pd_settings.h"
 #include "pd_ui.h"
 #include "pd_ui_internal.h"
+#include <limits.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -67,6 +72,9 @@ static const struct retro_core_option_v2_definition pdOptions[PD_OPTION_COUNT] =
 };
 
 static retro_environment_t realEnv;
+#ifndef PD_ARMGBA
+static struct pd_cheats pdCheats;
+#endif
 /* diatom's "behind schedule" signal, given just before each frame (its frame skip): this frame's heavy drawing is left out. */
 static bool frameLate;
 static void audio_status(bool active, unsigned occupancy, bool underrun) {
@@ -1378,7 +1386,159 @@ RETRO_API void retro_get_system_av_info(struct retro_system_av_info *info) {
   info->geometry.aspect_ratio = (float)CW / (float)CH;
 }
 
+#ifdef PD_ARMGBA
+static bool pd_arm_cheat_directive(struct CheatSet *set, const char **code) {
+  if ((*code)[0] != '!')
+    return true;
+  const char *end = strchr(*code, '\n');
+  if (!end)
+    return false;
+  size_t length = (size_t)(end - *code);
+  if (length && (*code)[length - 1] == '\r')
+    length--;
+  static const struct { const char *text; int version; } directives[] = {
+      {"!GSAv1", 1}, {"!GSAv1 raw", 2}, {"!PARv3", 3}, {"!PARv3 raw", 4},
+  };
+  static const uint32_t gameSharkSeeds[4] = {0x09F4FBBD, 0x9681884A, 0x352027E9, 0xF3DEE5A7};
+  static const uint32_t actionReplaySeeds[4] = {0x7AA9648F, 0x7FAE6994, 0xC0EFAAD5, 0x42712C57};
+  for (size_t i = 0; i < sizeof directives / sizeof *directives; i++) {
+    if (strlen(directives[i].text) != length || memcmp(*code, directives[i].text, length))
+      continue;
+    set->gsaVersion = directives[i].version;
+    memcpy(set->gsaSeeds, set->gsaVersion < 3 ? gameSharkSeeds : actionReplaySeeds, sizeof set->gsaSeeds);
+    *code = end + 1;
+    return true;
+  }
+  return false;
+}
+
+static bool pd_arm_cheat_merge(struct CheatSet *to, const struct CheatSet *from) {
+  if (from->count) {
+    if (from->count > SIZE_MAX - to->count)
+      return false;
+    size_t count = to->count + from->count;
+    if (count > SIZE_MAX / sizeof *to->list)
+      return false;
+    struct Cheat *list = realloc(to->list, count * sizeof *list);
+    if (!list)
+      return false;
+    memcpy(list + to->count, from->list, from->count * sizeof *list);
+    to->list = list;
+    to->count = to->capacity = count;
+  }
+  if (from->patchCount) {
+    if (from->patchCount > SIZE_MAX - to->patchCount)
+      return false;
+    size_t count = to->patchCount + from->patchCount;
+    if (count > SIZE_MAX / sizeof *to->patches)
+      return false;
+    struct CheatPatch *patches = realloc(to->patches, count * sizeof *patches);
+    if (!patches)
+      return false;
+    memcpy(patches + to->patchCount, from->patches, from->patchCount * sizeof *patches);
+    to->patches = patches;
+    to->patchCount = to->patchCapacity = count;
+  }
+  return true;
+}
+
+static char *pd_arm_cheat_lines(const char *code) {
+  char *copy = malloc(strlen(code) + 1);
+  if (!copy)
+    return NULL;
+  char *out = copy;
+  while (*code) {
+    if (*code == '\r') {
+      if (code[1] == '\n') {
+        code++;
+        continue;
+      }
+      *out++ = '\n';
+      code++;
+      continue;
+    }
+    *out++ = *code++;
+  }
+  *out = 0;
+  return copy;
+}
+
+static bool pd_arm_cheats_build(char *const *codes, size_t codeCount, struct CheatSet *candidate) {
+  cheatsInit(candidate);
+  for (size_t i = 0; i < codeCount; i++) {
+    if (!codes[i])
+      continue;
+    struct CheatSet decoded;
+    cheatsInit(&decoded);
+    const char *code = codes[i];
+    bool ok = pd_arm_cheat_directive(&decoded, &code);
+    char *lines = ok ? pd_arm_cheat_lines(code) : NULL;
+    ok = lines && cheatsAdd(&decoded, lines) && pd_arm_cheat_merge(candidate, &decoded);
+    free(lines);
+    cheatsClear(&decoded, NULL);
+    if (!ok) {
+      cheatsClear(candidate, NULL);
+      return false;
+    }
+  }
+  return true;
+}
+#endif
+
+RETRO_API void retro_cheat_reset(void) {
+#ifdef PD_ARMGBA
+  mgba_retro_cheat_reset();
+#else
+  pd_cheats_reset(&pdCheats, haveGame ? core : NULL);
+#endif
+}
+
+RETRO_API void retro_cheat_set(unsigned index, bool enabled, const char *code) {
+#ifdef PD_ARMGBA
+  size_t count = (size_t)index + 1;
+  if (index == UINT_MAX || !count || count > SIZE_MAX / sizeof(char *))
+    return;
+  if (gameBoy) {
+    mgba_retro_cheat_set(index, enabled, code);
+    return;
+  }
+  size_t updatedCount = cheatCodeCount > count ? cheatCodeCount : count;
+  char **updated = malloc(updatedCount * sizeof *updated);
+  if (!updated)
+    return;
+  if (cheatCodeCount)
+    memcpy(updated, cheatCodes, cheatCodeCount * sizeof *updated);
+  if (updatedCount > cheatCodeCount)
+    memset(updated + cheatCodeCount, 0, (updatedCount - cheatCodeCount) * sizeof *updated);
+  char *copy = enabled && code ? strdup(code) : NULL;
+  if (enabled && code && !copy) {
+    free(updated);
+    return;
+  }
+  updated[index] = copy;
+
+  struct CheatSet candidate;
+  if (!pd_arm_cheats_build(updated, updatedCount, &candidate)) {
+    free(copy);
+    free(updated);
+    return;
+  }
+  char *old = index < cheatCodeCount ? cheatCodes[index] : NULL;
+  cheatsClear(&cheats, gba);
+  cheats = candidate;
+  free(old);
+  free(cheatCodes);
+  cheatCodes = updated;
+  cheatCodeCount = updatedCount;
+#else
+  (void)pd_cheats_set(&pdCheats, haveGame ? core : NULL, index, enabled, code);
+#endif
+}
+
 RETRO_API bool retro_load_game(const struct retro_game_info *g) {
+#ifndef PD_ARMGBA
+  pd_cheats_reset(&pdCheats, haveGame ? core : NULL);
+#endif
   /* LANGUAGE's AUTO with no game language the menus have: the frontend's. */
   unsigned lang = RETRO_LANGUAGE_ENGLISH;
   if (realEnv && realEnv(RETRO_ENVIRONMENT_GET_LANGUAGE, &lang))
@@ -1604,18 +1764,29 @@ RETRO_API bool retro_unserialize(const void *d, size_t n) {
       memcpy(now, keep, saveSize);
   }
 #endif
-  if (r && haveGame)
+  if (r && haveGame) {
+#ifndef PD_ARMGBA
+    pd_cheats_refresh(core);
+#endif
     layer_jump();
+  }
   return r;
 }
 
 RETRO_API void retro_reset(void) {
   mgba_retro_reset();
-  if (haveGame)
+  if (haveGame) {
+#ifndef PD_ARMGBA
+    pd_cheats_refresh(core);
+#endif
     layer_jump();
+  }
 }
 
 RETRO_API void retro_unload_game(void) {
+#ifndef PD_ARMGBA
+  pd_cheats_reset(&pdCheats, haveGame ? core : NULL);
+#endif
   pk_flight_configure(NULL, 0);
   pd_flight_area_end();
   pk_flight_set_area(NULL, 0);

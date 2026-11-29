@@ -26,7 +26,7 @@ get_target_property(MGBA_INC mgba_libretro INCLUDE_DIRECTORIES)
 list(FILTER MGBA_SRC EXCLUDE REGEX "platform/libretro/libretro\\.c$") # pd_libretro.c includes it, renamed
 set(APP ${CMAKE_CURRENT_SOURCE_DIR}/../app/src/main/cpp)
 file(GLOB PD_CORE CONFIGURE_DEPENDS ../3ds/core/*.c)
-add_library(pokedaisy_gbc_libretro SHARED ${MGBA_SRC} pd_libretro.c pd_lr_mem.c pd_lr_gameplay.c ${PD_CORE}
+add_library(pokedaisy_gbc_libretro SHARED ${MGBA_SRC} pd_libretro.c pd_cheats.c pd_lr_mem.c pd_lr_gameplay.c ${PD_CORE}
   ../linux/hud.c ../linux/quick_menu.c ../linux/fly.c ../linux/flight.c ../linux/flash.c ../linux/field_items.c ../linux/tm_teach.c ../linux/wild.c ../linux/gb_field.c
   ../linux/polished_field.c ../3ds/host/pd_items.c ../3ds/host/pd_rom_options.c
   pd_flight_area.c ${APP}/pk_call.c ${APP}/pk_flight.c ${APP}/pk_wide.c ${APP}/pk_wide_gb.c ${APP}/pk_gb_field.c)
@@ -55,6 +55,15 @@ target_compile_options(core_gameplay_test PRIVATE -Wall -Wextra -Werror -UNDEBUG
 target_link_libraries(core_gameplay_test PRIVATE m)
 add_test(NAME core-gameplay COMMAND core_gameplay_test)
 set_tests_properties(core-gameplay PROPERTIES LABELS synthetic)
+
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+add_executable(pd_lr_host EXCLUDE_FROM_ALL test/pd_lr_host.c)
+target_include_directories(pd_lr_host PRIVATE ${MGBA}/src/platform/libretro)
+target_link_libraries(pd_lr_host PRIVATE ${CMAKE_DL_LIBS} m)
+add_test(NAME core-cheats COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_cheats.py
+  $<TARGET_FILE:pd_lr_host> $<TARGET_FILE:pokedaisy_gbc_libretro> ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(core-cheats PROPERTIES LABELS synthetic TIMEOUT 60)
+add_dependencies(core_gameplay_test pd_lr_host pokedaisy_gbc_libretro)
 
 # Optional retail-ROM checks, documented in test/README.md. Empty arguments skip a missing cart.
 set(PD_FIRERED_ROM "" CACHE FILEPATH "Optional retail FireRed rev 1 ROM for core-gameplay-retail")

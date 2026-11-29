@@ -32,6 +32,10 @@ struct lib_host {
   const char *version;
   pd_linux_save_text edit_text;
   void *edit_ctx;
+  bool (*edit_multiline)(void *ctx, const char *hint, const char *initial, int max, bool multiline, char *out,
+                         size_t outLen);
+  bool (*cheat_master)(void *ctx, bool enabled);
+  bool (*cheat_master_value)(void *ctx);
 };
 
 /* A cover's place this frame: canvas pixels, the clip it's drawn within, its square of pixels (size x size). */

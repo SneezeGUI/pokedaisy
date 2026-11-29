@@ -92,3 +92,19 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64" AND CMAKE_SYSTEM_NAME STREQUAL "Linu
   target_sources(pokedaisy_gba_libretro PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/glibc_compat.c)
   target_link_options(pokedaisy_gba_libretro PRIVATE -Wl,--wrap=stat -Wl,--wrap=fstat -Wl,--wrap=pthread_create -Wl,--wrap=pthread_join)
 endif()
+
+include(CTest)
+if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND NOT WIN32)
+  find_package(Python3 COMPONENTS Interpreter REQUIRED)
+  set(PD_ARMGBA_LOCAL ${CMAKE_CURRENT_SOURCE_DIR}/../armgba-local)
+  add_executable(armgba-cheat-test ${PD_ARMGBA_LOCAL}/cheat_test.c)
+  target_include_directories(armgba-cheat-test PRIVATE ${ARMGBA}/libretro)
+  target_compile_options(armgba-cheat-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+  target_link_libraries(armgba-cheat-test PRIVATE ${CMAKE_DL_LIBS})
+  add_test(NAME armgba-cheat-rom COMMAND ${Python3_EXECUTABLE} ${PD_ARMGBA_LOCAL}/make_diagnostic.py
+    ${CMAKE_CURRENT_BINARY_DIR}/armgba-cheat-diagnostic.gba)
+  set_tests_properties(armgba-cheat-rom PROPERTIES FIXTURES_SETUP armgba-cheat-rom LABELS synthetic)
+  add_test(NAME armgba-cheat COMMAND armgba-cheat-test $<TARGET_FILE:pokedaisy_gba_libretro>
+    ${CMAKE_CURRENT_BINARY_DIR}/armgba-cheat-diagnostic.gba ${CMAKE_CURRENT_BINARY_DIR}/armgba-cheat-data)
+  set_tests_properties(armgba-cheat PROPERTIES FIXTURES_REQUIRED armgba-cheat-rom LABELS synthetic TIMEOUT 60)
+endif()

@@ -3,10 +3,12 @@ from pathlib import Path
 import os, shutil, subprocess, sys, tempfile
 
 binary, cores, diag = (Path(a).resolve() for a in sys.argv[1:4])
-env = dict(os.environ, POCKET_CORE_DIR=str(cores), SDL_AUDIODRIVER='dummy')
+# Absolute pointer fixtures use the original library geometry, not the configurable output preset.
+env = dict(os.environ, POCKET_CORE_DIR=str(cores), SDL_AUDIODRIVER='dummy', POCKET_WINDOW='512x384')
 env.setdefault('SDL_VIDEODRIVER', 'dummy')
 env.setdefault('SDL_RENDER_DRIVER', 'software')
-for key in ('POCKET_KEYS', 'POCKET_PAD', 'POCKET_RAWKEY', 'POCKET_RESUME'):
+for key in ('POCKET_KEYS', 'POCKET_PAD', 'POCKET_RAWKEY', 'POCKET_RESUME', 'POCKET_TEXT', 'POCKET_TEXT_CANCEL',
+            'POCKET_TEXT_NO_ACCEPT'):
     env.pop(key, None)
 
 def run(data, *args, expected=0):
@@ -118,6 +120,24 @@ with tempfile.TemporaryDirectory(prefix='pd-host-features-') as temporary:
     ini = settings(data)
     assert ini['pad_rightshoulder'] == 'a' and ini['pad_b'] == 'off', ini
 
+    # Text modals consume the configured logical A/B actions, including A/B BUTTONS swap. SDL's
+    # positional defaults put logical B on SDL A and logical A on SDL B; raw button accept/cancel is wrong.
+    modal_script = '10:menu,20:up,30:up,40:a,100:down,110:a,120:a,140:a'
+    for name, swapped, first, second in (('modal-controller', False, 'cancelled', 'accepted'),
+                                         ('modal-controller-swapped', True, 'accepted', 'cancelled')):
+        data = data_dir(name)
+        if swapped:
+            (data / 'host.ini').write_text('swap_ab=1\n')
+        keys(modal_script)
+        pads('130:0,150:1')
+        env['POCKET_TEXT'] = 'Name'
+        env['POCKET_TEXT_NO_ACCEPT'] = '1'
+        log = run(data, data / 'roms/diagnostic.gb', '--frames', '180')
+        keys(None); pads(None)
+        env.pop('POCKET_TEXT'); env.pop('POCKET_TEXT_NO_ACCEPT')
+        outcomes = [line.split()[-1] for line in log.splitlines() if line.startswith('Cheats: text ')]
+        assert outcomes == [first, second], (name, outcomes, log[-5000:])
+
     # Existing keyboard defaults still go through real SDL key events (F2 = SDL_SCANCODE_TO_KEYCODE(59)).
     data = data_dir('keyboard')
     env['POCKET_RAWKEY'] = '10:1073741883'
@@ -196,6 +216,93 @@ with tempfile.TemporaryDirectory(prefix='pd-host-features-') as temporary:
     assert 'Resumed from last session' in log, log
     env.pop('POCKET_RESUME')
 
+    # A 128 KiB armGBA battery and mGBA's accepted 16-byte RTC footer both resume. The source and
+    # battery keep their bytes; only the resume copy drops a footer the core does not expose.
+    data = data_dir('gba-rtc-footer', 'diagnostic.gba')
+    rom = data / 'roms/diagnostic.gba'
+    save = data / 'saves/diagnostic.gba.sav'
+    run(data, rom, '--frames', '2')
+    battery = save.read_bytes()
+    assert len(battery) == 131072, len(battery)
+    plain = data / 'plain.sav'
+    plain.write_bytes(b'\x11' * len(battery))
+    plain_source = plain.read_bytes()
+    env['POCKET_RESUME'] = '1'
+    log = run(data, rom, '--import-save', plain, '--frames', '2')
+    assert 'Resume state saved' in log, log
+    assert save.read_bytes() == plain_source and plain.read_bytes() == plain_source
+    log = run(data, rom, '--frames', '2')
+    assert 'Resumed from last session' in log, log
+    imported = data / 'mgba-rtc.sav'
+    imported.write_bytes(plain_source + bytes(range(16)))
+    imported_source = imported.read_bytes()
+    assert len(imported_source) == 131088
+    log = run(data, rom, '--import-save', imported, '--frames', '2')
+    assert 'Resume state saved' in log, log
+    assert save.read_bytes() == imported_source and imported.read_bytes() == imported_source
+    resume_battery = data / 'states/diagnostic.gba.armgba.resume.sav'
+    assert resume_battery.read_bytes() == plain_source
+    log = run(data, rom, '--frames', '2')
+    assert 'Resumed from last session' in log, log
+    assert save.read_bytes() == imported_source
+    for name, bad_image in (('oversized', plain_source + bytes(65)), ('truncated', plain_source[:-1])):
+        bad = data / f'{name}.sav'
+        bad.write_bytes(bad_image)
+        before = save.read_bytes()
+        log = run(data, rom, '--import-save', bad, '--frames', '2', expected=1)
+        assert 'Save import failed' in log and save.read_bytes() == before
+        assert bad.read_bytes() == bad_image
+        resume_state = data / 'states/diagnostic.gba.armgba.resume.ss'
+        resume_ready = data / 'states/diagnostic.gba.armgba.resume.ready'
+        committed = tuple(path.read_bytes() for path in (resume_state, resume_battery, resume_ready))
+        save.write_bytes(bad_image)
+        log = run(data, rom, '--frames', '2')
+        assert 'Resume skipped: battery save changed' in log and 'Resume save failed' in log
+        assert save.read_bytes() == bad_image
+        assert committed == tuple(path.read_bytes() for path in (resume_state, resume_battery, resume_ready))
+        save.write_bytes(before)
+    env.pop('POCKET_RESUME')
+
+    # An MBC3 RTC core accepts both battery-only and battery-plus-clock imports. Its resume copy
+    # retains the clock, while malformed sizes are still rejected atomically.
+    data = data_dir('gbc-rtc')
+    rtc_rom = data / 'roms/diagnostic-rtc.gbc'
+    rtc_image = bytearray((data / 'roms/diagnostic.gb').read_bytes())
+    rtc_image[0x147] = 0x10  # MBC3+TIMER+RAM+BATTERY
+    rtc_image[0x14d] = (-sum(rtc_image[0x134:0x14d]) - 25) & 255
+    rtc_rom.write_bytes(rtc_image)
+    rtc_save = data / 'saves/diagnostic-rtc.gbc.sav'
+    run(data, rtc_rom, '--frames', '2')
+    rtc_source = bytearray(rtc_save.read_bytes())
+    memory_size = 8192
+    assert len(rtc_source) > memory_size + 1
+    rtc_source[0] ^= 0xff
+    rtc_source = bytes(rtc_source)
+    env['POCKET_RESUME'] = '1'
+    for name, image in (('battery-and-clock', rtc_source), ('battery-only', rtc_source[:memory_size])):
+        source = data / f'{name}.sav'
+        source.write_bytes(image)
+        log = run(data, rtc_rom, '--import-save', source, '--frames', '2')
+        assert 'Resume state saved' in log, (name, log)
+        current = rtc_save.read_bytes()
+        assert len(current) in {len(image), len(rtc_source)} and current[:memory_size] == image[:memory_size]
+        assert source.read_bytes() == image
+        resume_battery = data / 'states/diagnostic-rtc.gbc.resume.sav'
+        assert len(resume_battery.read_bytes()) == len(rtc_source)
+        assert resume_battery.read_bytes()[:memory_size] == image[:memory_size]
+        log = run(data, rtc_rom, '--frames', '2')
+        assert 'Resumed from last session' in log, (name, log)
+        current = rtc_save.read_bytes()
+        assert len(current) in {len(image), len(rtc_source)} and current[:memory_size] == image[:memory_size]
+    for name, bad_image in (('oversized', rtc_source + b'\0'), ('truncated', rtc_source[:-1])):
+        bad = data / f'rtc-{name}.sav'
+        bad.write_bytes(bad_image)
+        before = rtc_save.read_bytes()
+        log = run(data, rtc_rom, '--import-save', bad, '--frames', '2', expected=1)
+        assert 'Save import failed' in log and rtc_save.read_bytes() == before
+        assert bad.read_bytes() == bad_image
+    env.pop('POCKET_RESUME')
+
     # DSperate uses the same raw state path, including automatic resume and load undo.
     data = data_dir('ds', 'diagnostic.nds')
     env['POCKET_RESUME'] = '1'
@@ -250,6 +357,57 @@ with tempfile.TemporaryDirectory(prefix='pd-host-features-') as temporary:
     before = resume.read_bytes()
     log = run(data, rom, '--frames', '4')
     assert 'Resumed from last session' not in log and resume.read_bytes() == before
+
+    # A present oversized commit must never fall back to mtimes, and a manifest-less mixed bundle
+    # with equal whole-second mtimes must be rejected even when its battery matches the live save.
+    ordering = data_dir('resume-ordering')
+    ordering_rom = ordering / 'roms/diagnostic.gb'
+    ordering_save = ordering / 'saves/diagnostic.gb.sav'
+    ordering_state = ordering / 'states/diagnostic.gb.resume.ss'
+    ordering_battery = ordering / 'states/diagnostic.gb.resume.sav'
+    ordering_ready = ordering / 'states/diagnostic.gb.resume.ready'
+    env['POCKET_RESUME'] = '1'
+    run(ordering, ordering_rom, '--frames', '6')
+    old_state = ordering_state.read_bytes()
+    old_battery = ordering_battery.read_bytes()
+    run(ordering, ordering_rom, '--frames', '12')
+    new_state = ordering_state.read_bytes()
+    new_battery = bytearray(old_battery); new_battery[100] ^= 0xff
+    assert new_state != old_state and new_battery != old_battery
+    ordering_save.write_bytes(new_battery)
+    ordering_battery.write_bytes(new_battery)
+    sign_resume(ordering)
+
+    ordering_ready.unlink()
+    ordering_ready.mkdir()
+    ordering_state.write_bytes(old_state)
+    ordering_battery.write_bytes(new_battery)
+    os.utime(ordering_battery, (2_000_000_000, 2_000_000_000))
+    os.utime(ordering_state, (2_000_000_001, 2_000_000_001))
+    log = run(ordering, ordering_rom, '--frames', '2')
+    assert 'Resume skipped: battery save changed' in log and 'Resumed from last session' not in log, log
+    ordering_ready.rmdir()
+
+    ordering_state.write_bytes(old_state)
+    ordering_battery.write_bytes(new_battery)
+    ordering_save.write_bytes(new_battery)
+    oversized = (f'PDR1 {fnv(old_state):016x} {fnv(new_battery):016x}\n'.encode() + b' ' * 97)
+    ordering_ready.write_bytes(oversized)
+    os.utime(ordering_battery, (2_000_000_000, 2_000_000_000))
+    os.utime(ordering_state, (2_000_000_001, 2_000_000_001))
+    log = run(ordering, ordering_rom, '--frames', '2')
+    assert 'Resume skipped: battery save changed' in log and 'Resumed from last session' not in log, log
+
+    ordering_state.write_bytes(old_state)
+    ordering_battery.write_bytes(new_battery)
+    ordering_save.write_bytes(new_battery)
+    ordering_ready.unlink()
+    equal = 2_000_000_010
+    os.utime(ordering_state, (equal, equal))
+    os.utime(ordering_battery, (equal, equal))
+    log = run(ordering, ordering_rom, '--frames', '2')
+    assert 'Resume skipped: battery save changed' in log and 'Resumed from last session' not in log, log
+    env['POCKET_RESUME'] = '0'
 
     # Import and restore share the same validated atomic battery path and force a fresh boot past stale resume data.
     imported = data / 'import.sav'
