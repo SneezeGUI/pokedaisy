@@ -112,7 +112,9 @@ implemented.
 VSYNC is AUTO by default or OFF. AUTO follows the display containing the window, uses compatible refresh pacing and
 falls back to a timer when unavailable or when the renderer does not actually wait. GAME SPEED offers 0.25x, 0.5x,
 1x (default), 1.5x, 2x, 3x and 4x. FF SPEED offers 1.5x, 2x, 3x, 4x, 5x, 6x, 8x, 10x and MAX (default). FPS / CPU
-shows separate emulated and presented rates plus average active CPU work in milliseconds, not system CPU usage.
+shows separate emulated and presented rates plus average active CPU work in milliseconds over a tumbling two-second
+window. Active work excludes timer sleeps and SDL_RenderPresent/vsync waits; it is not system CPU usage. The separate
+POCKET_PERF=1 diagnostic logger retains its five-second interval.
 
 Hold SELECT and press R2 to fast-forward, or L2 to rewind when enabled. A plain SELECT tap reaches the game on release.
 HOTKEYS rebinds speed, rewind, states, undo and slot switching; B cancels and SELECT clears an action. CONTROLLER

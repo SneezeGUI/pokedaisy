@@ -319,7 +319,7 @@ in this order: GBA color correction, smoothing, unlit-screen effect, then the se
 | `ASPECT PLACEMENT` | `FIT` (default) preserves aspect at any scale; `ORIGINAL` centers the source at 1:1 and can crop it; `INTEGER` uses the largest whole scale that fits, falling back to `FIT` when the source is larger than the output; `STRETCH` fills the output without preserving aspect. |
 | `FINAL SCALE` | `NEAREST` (default) or `LINEAR`, applied by SDL to the final source-to-window scale, independently of the CPU effects. |
 | `GAME OVERLAY` | `OFF` (default), the procedural `DAISY` border or the plain dark `BEZEL`, drawn around the placed game without covering it. |
-| `FPS / CPU` | `OFF` (default) or `ON`; shows emulated (`EMU`) and presented (`OUT`) FPS plus average active CPU work in milliseconds, not a whole-system CPU percentage. |
+| `FPS / CPU` | `OFF` (default) or `ON`; shows emulated (`EMU`) and presented (`OUT`) FPS plus average active CPU work in milliseconds over a tumbling two-second window. Active work excludes timer sleeps and `SDL_RenderPresent`/vsync waits; it is not a whole-system CPU percentage. The separate `POCKET_PERF=1` diagnostic logger reports every five seconds. |
 
 These effects use bounded CPU intermediate buffers rather than a full-window chain for every pass. Heavy smoothing,
 lighting and filter combinations are still **not guaranteed to sustain 60 FPS**; use the `FPS / CPU` readout to check
