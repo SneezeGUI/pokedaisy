@@ -6,6 +6,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent
 SOURCE = (ROOT / 'main.c').read_text()
+INPUT_SOURCE = (ROOT / 'host_input.c').read_text()
 
 
 def section(start, end):
@@ -16,8 +17,9 @@ def section(start, end):
 
 def test_source_contract():
     for key in ('ff_speed_index', 'game_speed', 'smoothing', 'grid_strength', 'gba_colors', 'unlit',
-                'scale_mode', 'scale_quality', 'output_preset', 'vsync_off', 'performance_overlay'):
+                'scale_mode', 'scale_quality', 'output_preset', 'vsync_off', 'performance_overlay', 'look_around'):
         assert SOURCE.count(f'{key}=') >= 2, f'{key} is not loaded and saved'
+    assert '.lookAround = true' in SOURCE
     assert '.outputPreset = PD_VIDEO_DEFAULT_OUTPUT_PRESET' in SOURCE
     assert '.gameSpeed = PD_VIDEO_GAME_1X' in SOURCE
     assert '.ffSpeed = PD_VIDEO_FF_MAX' in SOURCE
@@ -43,6 +45,26 @@ def test_source_contract():
     assert 'end - windowStart >= 5 * f' in perf
     assert 'pd_host_video_metrics_snapshot' not in perf and 'pd_host_video_metrics_reset' not in perf
     assert 'overlay_performance()' in SOURCE and 'performance_overlay=' in SOURCE
+    performance = section('static bool overlay_performance', 'static const char *const displayModeNames')
+    assert 'int w = overlay.w, h = 24;' in performance
+    assert 'pd_fill(&performance, 4, 4, width, 20, 0x181818)' in performance
+    assert 'pd_text_fit(&performance, 10, 8, width - 12, text' in performance
+    assert 'float scale = s / 2.0f;' in performance
+    assert 'SDL_RenderCopyF(renderer, performanceTexture, NULL, &r)' in performance
+    assert 'SDL_SetTextureScaleMode(created, SDL_ScaleModeLinear)' in performance
+    assert 'performancePixelsCapacity < count' in performance
+    assert 'performanceTexW != w || performanceTexH != h' in performance
+    present = section('static uint64_t present_game', 'static bool capture')
+    assert present.index('overlay_draw(false);') < present.index('overlay_performance();')
+    assert 'performance_cleanup();' in SOURCE
+    assert 'pd_right_stick_axis(&rightStick, e.caxis.axis, e.caxis.value);' in SOURCE
+    assert 'axis != SDL_CONTROLLER_AXIS_RIGHTX && axis != SDL_CONTROLLER_AXIS_RIGHTY' in INPUT_SOURCE
+    assert 'value == -32768 ? -32767 : value' in INPUT_SOURCE
+    analog = section('static int16_t input_state', 'static unsigned joypad')
+    assert 'if (!lookCore || !hostSet.lookAround || index != RETRO_DEVICE_INDEX_ANALOG_RIGHT)' in analog
+    assert 'id == RETRO_DEVICE_ID_ANALOG_X ? rightStick.x' in analog
+    assert 'lookCore = strstr(coreName, "_gba_") || strstr(coreName, "_gbc_");' in SOURCE
+    assert SOURCE.count('pd_right_stick_clear(&rightStick);') >= 6
     assert 'SDL_RenderSetVSync(renderer, host_vsync_disabled() ? 0 : 1)' in SOURCE
     assert 'pd_host_video_vsync_wanted(&hostVideo)' in SOURCE
     assert 'SDL_RenderSetVSync(renderer, wanted)' in SOURCE
@@ -57,12 +79,15 @@ def test_source_contract():
     assert loop.index('pd_host_video_set_fast_forward') < loop.index('pacing_vsync_follow();')
 
     menu = section('enum { M_RESUME', 'static void run_game')
-    for earlier, later in ((('M_SWAP', 'M_GRID'), ('M_GRID', 'M_CHEATS'), ('M_CHEATS', 'M_QUIT'))):
+    for earlier, later in ((('M_SWAP', 'M_LOOK'), ('M_LOOK', 'M_GRID'), ('M_GRID', 'M_CHEATS'), ('M_CHEATS', 'M_QUIT'))):
         assert menu.index(earlier) < menu.index(later)
+    assert '"LOOK AROUND  %s"' in SOURCE and 'case M_LOOK:' in SOURCE
     library = section('enum {\n  LIB_FILTER', 'static const char *lib_label')
     original = ['LIB_FILTER', 'LIB_FF_SPEED', 'LIB_REWIND', 'LIB_AUTO_RESUME', 'LIB_SWAP',
                 'LIB_CONTROLLER', 'LIB_KEYBOARD', 'LIB_CHEATS']
     assert [library.index(name) for name in original] == sorted(library.index(name) for name in original)
+    assert library.index('LIB_KEYBOARD') < library.index('LIB_LOOK') < library.index('LIB_CHEATS')
+    assert '"LOOK AROUND"' in SOURCE and 'row == LIB_LOOK' in SOURCE
     assert 'DS INTERNAL' not in SOURCE and 'DS RESOLUTION' not in SOURCE
 
 

@@ -140,6 +140,8 @@ enum {
   NKEYS
 };
 static SDL_GameController *controller;
+static struct pd_right_stick rightStick;
+static bool lookCore;
 static bool rawTrimui;
 static bool swapFace; // the host menu's A/B BUTTONS: SWAPPED (host.ini swap_ab)
 /* The PANEL presets: the screen the core is told to lay its canvas out for. 0 is the window's own size. */
@@ -290,6 +292,7 @@ static void controller_removed(SDL_JoystickID id) {
   controller = NULL;
   inputReset = true;
   held = padHeld = 0; // nothing stays pressed on a pad that's gone
+  pd_right_stick_clear(&rightStick);
   for (int i = 0; i < SDL_NumJoysticks() && !controller; i++)
     if (SDL_IsGameController(i))
       controller_added(i);
@@ -328,6 +331,7 @@ static void modal_input_reset(void) {
   held = pressed = 0;
   padHeld = 0;
   fromStick = false;
+  pd_right_stick_clear(&rightStick);
   memset(repeatAt, 0, sizeof repeatAt);
   pointerHeld = pointerDown = false;
   pointerPulse = 0;
@@ -577,6 +581,7 @@ static void events(void) {
       pad_control(control, e.type == SDL_CONTROLLERBUTTONDOWN);
     }
     if (e.type == SDL_CONTROLLERAXISMOTION) {
+      pd_right_stick_axis(&rightStick, e.caxis.axis, e.caxis.value);
       int trigger = pd_pad_axis_control(e.caxis.axis);
       if (trigger >= 0) {
         bool on = e.caxis.value > 16000;
@@ -636,6 +641,7 @@ static void events(void) {
     if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
       inputReset = true;
       held = pressed = padHeld = 0;
+      pd_right_stick_clear(&rightStick);
       pointerHeld = false; // its button-up may go to the window that took the focus
       pointerPulse = 0;
       pointerDown = false;
@@ -776,6 +782,7 @@ static struct {
   int scaleMode, scaleQuality;
   int outputPreset;
   bool vsyncOff, performanceOverlay;
+  bool lookAround;
   bool swapAB; // the controller's A / B and X / Y the other way round (devices disagree on which is SDL's "A")
   int hotkey[HK_ACTIONS]; // the HOTKEYS page's button per action, -1 none
   int dsHotkey[HK_ACTIONS];
@@ -786,6 +793,7 @@ static struct {
   bool cheatsEnabled;
 } hostSet = {.ffSpeed = PD_VIDEO_FF_MAX,
              .gameSpeed = PD_VIDEO_GAME_1X,
+             .lookAround = true,
              .outputPreset = PD_VIDEO_DEFAULT_OUTPUT_PRESET,
              .hotkey = {R2, L2, -1, -1, -1, -1, -1, -1},
              .dsHotkey = {R2, L2, -1, -1, -1, -1, -1, -1},
@@ -898,6 +906,8 @@ static void host_load(void) {
       hostSet.vsyncOff = v != 0;
     if (sscanf(line, "performance_overlay=%d", &v) == 1)
       hostSet.performanceOverlay = v != 0;
+    if (sscanf(line, "look_around=%d", &v) == 1)
+      hostSet.lookAround = v != 0;
     if (sscanf(line, "swap_ab=%d", &v) == 1)
       hostSet.swapAB = v != 0;
     if (sscanf(line, "fullscreen=%d", &v) == 1)
@@ -970,9 +980,9 @@ static bool host_save(void) {
   HOST_LINE("lcd=%d\ndisplay_filter=%d\ngame_overlay=%d\nsmoothing=%d\ngrid_strength=%d\ngba_colors=%d\nunlit=%d\n",
             hostSet.displayMode == POCKET_DISPLAY_SHADER_LCD, hostSet.displayMode, hostSet.gameOverlay,
             hostSet.smoothing, hostSet.gridStrength, hostSet.gbaColors, hostSet.unlit);
-  HOST_LINE("scale_mode=%d\nscale_quality=%d\noutput_preset=%d\nvsync_off=%d\nperformance_overlay=%d\n",
+  HOST_LINE("scale_mode=%d\nscale_quality=%d\noutput_preset=%d\nvsync_off=%d\nperformance_overlay=%d\nlook_around=%d\n",
             hostSet.scaleMode, hostSet.scaleQuality, hostSet.outputPreset, hostSet.vsyncOff,
-            hostSet.performanceOverlay);
+            hostSet.performanceOverlay, hostSet.lookAround);
   HOST_LINE("swap_ab=%d\nfullscreen=%d\npanel=%d\nauto_resume=%d\ncheats_enabled=%d\n", hostSet.swapAB,
             hostSet.fullscreen, hostSet.panel, hostSet.autoResume, hostSet.cheatsEnabled);
   HOST_LINE("hk_modifier=%s\n", key_name(hostSet.modifier));
@@ -1571,19 +1581,83 @@ static bool overlay_notice(void) {
   pd_text_fit(&overlay, 10, overlay.h - 26, overlay.w - 20, message, 0xffffff, PD_NO_SHADOW);
   return true;
 }
+/* The occupied strip of a 2x-logical-resolution overlay. Copying it at half the menu's scale keeps the original box and
+ * font exactly half as large without changing notices, menus, or the native HUD. */
+static uint32_t *performancePixels;
+static size_t performancePixelsCapacity;
+static struct pd_canvas performance;
+static SDL_Texture *performanceTexture;
+static int performanceTexW, performanceTexH;
+static void performance_cleanup(void) {
+  SDL_DestroyTexture(performanceTexture);
+  performanceTexture = NULL;
+  performanceTexW = performanceTexH = 0;
+  free(performancePixels);
+  performancePixels = NULL;
+  performancePixelsCapacity = 0;
+}
 static bool overlay_performance(void) {
-  if (!hostSet.performanceOverlay || !hostVideoReady)
+  if (!hostSet.performanceOverlay || !hostVideoReady) {
+    if (performanceTexture || performancePixels)
+      performance_cleanup();
     return false;
+  }
+  int w = overlay.w, h = 24;
+  size_t count = (size_t)w * (size_t)h;
+  if (count > SIZE_MAX / sizeof *performancePixels) {
+    performance_cleanup();
+    return false;
+  }
+  if (performancePixelsCapacity < count) {
+    uint32_t *grown = realloc(performancePixels, count * sizeof *grown);
+    if (!grown) {
+      performance_cleanup();
+      return false;
+    }
+    performancePixels = grown;
+    performancePixelsCapacity = count;
+  }
+  pd_canvas_init(&performance, w, h, performancePixels);
+  pd_fill(&performance, 0, 0, w, h, KEY_COLOR);
   struct pd_video_metrics metrics = pd_host_video_metrics_snapshot(&hostVideo);
   char text[96];
   snprintf(text, sizeof text, "EMU %5.1f  OUT %5.1f FPS  CPU %4.1f ms", metrics.emulated_fps,
            metrics.presented_fps, metrics.average_work_ms);
   int width = pd_text_width(text) + 12;
-  if (width > overlay.w - 8)
-    width = overlay.w - 8;
-  pd_fill(&overlay, 4, 4, width, 20, 0x181818);
-  pd_text_fit(&overlay, 10, 8, width - 12, text, 0xffffff, PD_NO_SHADOW);
-  return true;
+  if (width > performance.w - 8)
+    width = performance.w - 8;
+  pd_fill(&performance, 4, 4, width, 20, 0x181818);
+  pd_text_fit(&performance, 10, 8, width - 12, text, 0xffffff, PD_NO_SHADOW);
+
+  if (!performanceTexture || performanceTexW != w || performanceTexH != h) {
+    SDL_Texture *created = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, w, h);
+    if (!created || SDL_SetTextureBlendMode(created, SDL_BLENDMODE_BLEND) < 0 ||
+        SDL_SetTextureScaleMode(created, SDL_ScaleModeLinear) < 0) {
+      SDL_DestroyTexture(created);
+      performance_cleanup();
+      return false;
+    }
+    SDL_DestroyTexture(performanceTexture);
+    performanceTexture = created;
+    performanceTexW = w;
+    performanceTexH = h;
+  }
+  for (size_t i = 0; i < count; i++) {
+    uint32_t p = performancePixels[i] & 0xFFFFFF;
+    performancePixels[i] = p == KEY_COLOR ? 0 : 0xFF000000u | p;
+  }
+  if (SDL_UpdateTexture(performanceTexture, NULL, performancePixels, w * 4) < 0) {
+    performance_cleanup();
+    return false;
+  }
+  int ow = W, oh = H;
+  SDL_GetRendererOutputSize(renderer, &ow, &oh);
+  int s = ow / overlay.w < oh / overlay.h ? ow / overlay.w : oh / overlay.h;
+  if (s < 1)
+    s = 1;
+  float scale = s / 2.0f;
+  SDL_FRect r = {(float)((ow - overlay.w * s) / 2), (float)((oh - overlay.h * s) / 2), w * scale, h * scale};
+  return SDL_RenderCopyF(renderer, performanceTexture, NULL, &r) == 0;
 }
 
 static const char *const displayModeNames[] = {"OFF", "LCD", "SCANLINES", "CRT",
@@ -2072,10 +2146,10 @@ static uint64_t present_game(const struct pd_menu *menu, uint64_t *waitNs) {
     text_prompt_draw(&overlay);
     any = true;
   }
-  any |= overlay_performance();
   any |= overlay_notice();
   if (any)
     overlay_draw(false);
+  overlay_performance();
   return present_finish(started, waitNs);
 }
 static bool capture(const char *path) {
@@ -2209,11 +2283,15 @@ static void audio_trim(double gameHz, double paceHz) {
 static unsigned gameKeys; // this frame's joypad, in RETRO_DEVICE_ID_JOYPAD bits
 static void input_poll(void) {}
 static int16_t input_state(unsigned port, unsigned device, unsigned index, unsigned id) {
-  (void)index;
   if (port)
     return 0;
   if (device == RETRO_DEVICE_JOYPAD)
     return id == RETRO_DEVICE_ID_JOYPAD_MASK ? (int16_t)gameKeys : (int16_t)((gameKeys >> id) & 1);
+  if (device == RETRO_DEVICE_ANALOG) {
+    if (!lookCore || !hostSet.lookAround || index != RETRO_DEVICE_INDEX_ANALOG_RIGHT)
+      return 0;
+    return id == RETRO_DEVICE_ID_ANALOG_X ? rightStick.x : id == RETRO_DEVICE_ID_ANALOG_Y ? rightStick.y : 0;
+  }
   if (device == RETRO_DEVICE_POINTER)
     return id == RETRO_DEVICE_ID_POINTER_X         ? (int16_t)pointerX
            : id == RETRO_DEVICE_ID_POINTER_Y       ? (int16_t)pointerY
@@ -3040,10 +3118,12 @@ static bool cheat_text_edit(void *ctx, const char *hint, const char *initial, in
                             size_t outLen);
 // The host menu's rows, top to bottom (fast-forward is the FAST FORWARD hotkey's, held).
 enum { M_RESUME, M_SAVE, M_LOAD, M_HOTKEYS, M_KEYBOARD, M_CONTROLLER, M_STATES, M_UNDO_SAVE, M_UNDO_LOAD,
-       M_AUTO_RESUME, M_REWIND, M_FFSPEED, M_LCD, M_SWAP, M_GRID, M_SMOOTHING, M_GBA_COLORS, M_UNLIT,
+       M_AUTO_RESUME, M_REWIND, M_FFSPEED, M_LCD, M_SWAP, M_LOOK, M_GRID, M_SMOOTHING, M_GBA_COLORS, M_UNLIT,
        M_PLACEMENT, M_QUALITY, M_WINDOW, M_OUTPUT, M_VSYNC, M_PERF, M_GAME_SPEED, M_GAME_OVERLAY, M_CHEATS, M_QUIT,
        M_COUNT };
 static void run_game(const char *path, int maxFrames, const char *shot, bool fromList) {
+  lookCore = false;
+  pd_right_stick_clear(&rightStick);
 #ifdef POCKET_DSPERATE
   const char *ext = strrchr(path, '.');
   if (ext && !strcasecmp(ext, ".nds")) {
@@ -3070,6 +3150,7 @@ static void run_game(const char *path, int maxFrames, const char *shot, bool fro
     notice(coreName ? "Core missing: put it beside " PD_HOST_NAME : "Unsupported ROM");
     return;
   }
+  lookCore = strstr(coreName, "_gba_") || strstr(coreName, "_gbc_");
   struct retro_system_info system = {0};
   core.get_system_info(&system);
   size_t romSize = 0;
@@ -3250,6 +3331,7 @@ static void run_game(const char *path, int maxFrames, const char *shot, bool fro
     snprintf(rows[M_LCD], 48, "FILTER  %s",
              hostSet.displayMode == POCKET_DISPLAY_SHADER_NONE ? "NONE" : displayModeNames[hostSet.displayMode]);
     snprintf(rows[M_SWAP], 48, "A/B BUTTONS  %s", hostSet.swapAB ? "SWAPPED" : "NORMAL");
+    snprintf(rows[M_LOOK], 48, "LOOK AROUND  %s", hostSet.lookAround ? "ON" : "OFF");
     snprintf(rows[M_GRID], 48, "GRID  %s", gridNames[hostSet.gridStrength]);
     snprintf(rows[M_SMOOTHING], 48, "SMOOTHING  %s", smoothingNames[hostSet.smoothing]);
     snprintf(rows[M_GBA_COLORS], 48, "GBA COLORS  %s", hostSet.gbaColors ? "ON" : "OFF");
@@ -3296,6 +3378,7 @@ static void run_game(const char *path, int maxFrames, const char *shot, bool fro
         menuConsumed |= held;
     }
     if (menuKey) {
+      pd_right_stick_clear(&rightStick);
       menuOpen = !menuOpen;
       hkPage = kbPage = padPage = slotPage = cheatPage = false;
       confirming = 0;
@@ -3639,6 +3722,10 @@ static void run_game(const char *path, int maxFrames, const char *shot, bool fro
             pd_host_video_set_game_speed(&hostVideo, (size_t)hostSet.gameSpeed, video_now_ns());
           host_save();
           break;
+        case M_LOOK:
+          hostSet.lookAround = !hostSet.lookAround;
+          host_save();
+          break;
         case M_SWAP:
           hostSet.swapAB = swapFace = !hostSet.swapAB;
           input_mapping_reset();
@@ -3840,6 +3927,8 @@ static void run_game(const char *path, int maxFrames, const char *shot, bool fro
     SDL_ClearQueuedAudio(audio);
   muted = false;
   held = pressed = padHeld = 0;
+  lookCore = false;
+  pd_right_stick_clear(&rightStick);
 }
 
 // By the file name, whichever folder it is in.
@@ -3850,13 +3939,13 @@ static const char *base_name(const char *p) {
 /* ---- the library (library.c): the host's own SETTINGS rows, and its canvases and covers on the screen ---- */
 static bool libraryKeyboard, libraryController;
 enum {
-  LIB_FILTER, LIB_FF_SPEED, LIB_REWIND, LIB_AUTO_RESUME, LIB_SWAP, LIB_CONTROLLER, LIB_KEYBOARD, LIB_CHEATS,
+  LIB_FILTER, LIB_FF_SPEED, LIB_REWIND, LIB_AUTO_RESUME, LIB_SWAP, LIB_CONTROLLER, LIB_KEYBOARD, LIB_LOOK, LIB_CHEATS,
   LIB_GAME_OVERLAY, LIB_GRID, LIB_SMOOTHING, LIB_GBA_COLORS, LIB_UNLIT, LIB_PLACEMENT, LIB_QUALITY, LIB_WINDOW,
   LIB_OUTPUT, LIB_VSYNC, LIB_PERF, LIB_GAME_SPEED, LIB_HOST_ROWS
 };
 static const char *lib_label(int row) {
   static const char *const LABELS[LIB_HOST_ROWS] = {
-      "FILTER", "FF SPEED", "REWIND", "AUTO RESUME", "A/B BUTTONS", "CONTROLLER", "KEYBOARD", "CHEATS",
+      "FILTER", "FF SPEED", "REWIND", "AUTO RESUME", "A/B BUTTONS", "CONTROLLER", "KEYBOARD", "LOOK AROUND", "CHEATS",
       "GAME OVERLAY", "GRID", "SMOOTHING", "GBA COLORS", "UNLIT", "ASPECT PLACEMENT", "FINAL SCALE", "WINDOW",
       "OUTPUT", "VSYNC", "FPS / CPU", "GAME SPEED"};
   return LABELS[row];
@@ -3875,11 +3964,12 @@ static void lib_value(int row, char *out, int len) {
   else if (row == LIB_FF_SPEED)
     value = pd_video_ff_speeds(NULL)[hostSet.ffSpeed].label;
   else if (row == LIB_REWIND || row == LIB_AUTO_RESUME || row == LIB_GBA_COLORS || row == LIB_UNLIT ||
-           row == LIB_PERF)
+           row == LIB_LOOK || row == LIB_PERF)
     value = (row == LIB_REWIND       ? hostSet.rewind
              : row == LIB_AUTO_RESUME ? hostSet.autoResume
              : row == LIB_GBA_COLORS  ? hostSet.gbaColors
              : row == LIB_UNLIT       ? hostSet.unlit
+             : row == LIB_LOOK        ? hostSet.lookAround
                                       : hostSet.performanceOverlay)
                 ? "ON"
                 : "OFF";
@@ -3920,6 +4010,8 @@ static void lib_step(int row, int dir) {
     hostSet.autoResume = !hostSet.autoResume;
   else if (row == LIB_SWAP)
     hostSet.swapAB = swapFace = !hostSet.swapAB;
+  else if (row == LIB_LOOK)
+    hostSet.lookAround = !hostSet.lookAround;
   else if (row == LIB_CHEATS) {
     hostSet.cheatsEnabled = !hostSet.cheatsEnabled;
     if (!host_save()) {
@@ -4481,6 +4573,7 @@ int main(int argc, char **argv) {
     SDL_DestroyTexture(frameTexture);
   if (overlayTexture)
     SDL_DestroyTexture(overlayTexture);
+  performance_cleanup();
   border_cleanup();
   display_filter_cleanup();
   free(frameCopy);

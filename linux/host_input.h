@@ -5,6 +5,7 @@
 #include <SDL.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 enum pd_pad_action {
   PD_ACT_A,
@@ -48,6 +49,13 @@ enum pd_pad_action {
 struct pd_pad_map {
   int action[PD_PAD_CONTROLS]; /* enum pd_pad_action, or -1 for off */
 };
+
+struct pd_right_stick {
+  int16_t x, y;
+};
+
+void pd_right_stick_clear(struct pd_right_stick *stick);
+void pd_right_stick_axis(struct pd_right_stick *stick, int axis, int value);
 
 void pd_pad_defaults(struct pd_pad_map *map, bool faceLabels);
 int pd_pad_button_control(int button);

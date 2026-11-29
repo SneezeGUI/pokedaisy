@@ -18,6 +18,51 @@ static SDL_Rect fakeDisplayBounds;
 static uint64_t fakeNow;
 static uint64_t fakePresentWaitNs;
 static unsigned fakePresentCalls;
+static SDL_JoystickID fakeControllerId;
+static int fakeControllerCloseCalls;
+
+SDL_Joystick *SDL_GameControllerGetJoystick(SDL_GameController *gamecontroller) {
+  (void)gamecontroller;
+  return (SDL_Joystick *)1;
+}
+
+SDL_JoystickID SDL_JoystickInstanceID(SDL_Joystick *joystick) {
+  (void)joystick;
+  return fakeControllerId;
+}
+
+void SDL_GameControllerClose(SDL_GameController *gamecontroller) {
+  (void)gamecontroller;
+  fakeControllerCloseCalls++;
+}
+
+int SDL_NumJoysticks(void) { return 0; }
+SDL_bool SDL_IsGameController(int index) {
+  (void)index;
+  return SDL_FALSE;
+}
+SDL_JoystickGUID SDL_JoystickGetDeviceGUID(int index) {
+  (void)index;
+  SDL_JoystickGUID guid = {{0}};
+  return guid;
+}
+void SDL_JoystickGetGUIDString(SDL_JoystickGUID guid, char *text, int size) {
+  (void)guid;
+  if (size > 0)
+    text[0] = 0;
+}
+const char *SDL_JoystickNameForIndex(int index) {
+  (void)index;
+  return "fake";
+}
+SDL_GameController *SDL_GameControllerOpen(int index) {
+  (void)index;
+  return NULL;
+}
+const char *SDL_GameControllerName(SDL_GameController *gamecontroller) {
+  (void)gamecontroller;
+  return "fake";
+}
 
 Uint32 SDL_GetQueuedAudioSize(SDL_AudioDeviceID device) {
   (void)device;
@@ -222,13 +267,75 @@ static void test_modal_input(void) {
   lastKey = 5;
   lastPadControl = 6;
   inputReset = false;
+  pd_right_stick_axis(&rightStick, SDL_CONTROLLER_AXIS_RIGHTX, 24000);
+  pd_right_stick_axis(&rightStick, SDL_CONTROLLER_AXIS_RIGHTY, -23000);
   modal_input_reset();
   assert(!held && !pressed && !padHeld && !fromStick);
+  assert(!rightStick.x && !rightStick.y);
   for (size_t i = 0; i < NKEYS; i++)
     assert(!repeatAt[i]);
   assert(!pointerHeld && !pointerDown && !pointerPulse && !wheelSteps);
   assert(!libraryClick && !libraryWheel && !lastKey && lastPadControl == -1 && inputReset);
-  puts("PASS configured/swapped modal A-B mappings and entry/exit latch reset");
+  puts("PASS configured/swapped modal A-B mappings and entry/exit latch/analog reset");
+}
+
+static void test_right_stick_input(void) {
+  pd_right_stick_clear(&rightStick);
+  pd_right_stick_axis(&rightStick, SDL_CONTROLLER_AXIS_RIGHTX, 32767);
+  pd_right_stick_axis(&rightStick, SDL_CONTROLLER_AXIS_RIGHTY, -32768);
+  assert(rightStick.x == 32767 && rightStick.y == -32767);
+  pd_right_stick_axis(&rightStick, SDL_CONTROLLER_AXIS_LEFTX, 12345);
+  assert(rightStick.x == 32767 && rightStick.y == -32767);
+
+  lookCore = true;
+  hostSet.lookAround = true;
+  assert(input_state(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X) == 32767);
+  assert(input_state(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y) == -32767);
+  assert(input_state(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X) == 0);
+  assert(input_state(1, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X) == 0);
+
+  pd_right_stick_axis(&rightStick, SDL_CONTROLLER_AXIS_RIGHTX, -32768);
+  pd_right_stick_axis(&rightStick, SDL_CONTROLLER_AXIS_RIGHTY, 32767);
+  assert(input_state(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X) == -32767);
+  assert(input_state(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y) == 32767);
+  pd_right_stick_axis(&rightStick, SDL_CONTROLLER_AXIS_RIGHTX, 40000);
+  pd_right_stick_axis(&rightStick, SDL_CONTROLLER_AXIS_RIGHTY, -40000);
+  assert(rightStick.x == 32767 && rightStick.y == -32767);
+
+  held = pressed = padHeld = 0;
+  fromStick = false;
+  stick_dir(SRIGHT, RIGHT, true);
+  gameKeys = joypad((unsigned)held);
+  hostSet.lookAround = false;
+  assert(input_state(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X) == 0);
+  assert(input_state(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y) == 0);
+  assert(input_state(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT) == 1);
+  assert(gameKeys == joypad((unsigned)held));
+  stick_dir(SRIGHT, RIGHT, false);
+  assert(!(held & (1ull << RIGHT)));
+
+  hostSet.lookAround = true;
+  lookCore = false;
+  assert(input_state(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X) == 0);
+  assert(input_state(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y) == 0);
+  lookCore = true;
+  pd_right_stick_axis(&rightStick, SDL_CONTROLLER_AXIS_RIGHTX, 0);
+  pd_right_stick_axis(&rightStick, SDL_CONTROLLER_AXIS_RIGHTY, 0);
+  assert(!rightStick.x && !rightStick.y);
+
+  pd_right_stick_axis(&rightStick, SDL_CONTROLLER_AXIS_RIGHTX, 22000);
+  pd_right_stick_axis(&rightStick, SDL_CONTROLLER_AXIS_RIGHTY, -21000);
+  controller = (SDL_GameController *)1;
+  fakeControllerId = 37;
+  fakeControllerCloseCalls = 0;
+  held = padHeld = UINT_MAX;
+  controller_removed(fakeControllerId);
+  assert(!controller && fakeControllerCloseCalls == 1);
+  assert(!held && !padHeld && !rightStick.x && !rightStick.y);
+  inputReset = false;
+  lookCore = false;
+  gameKeys = 0;
+  puts("PASS right-stick normalization, release/modal/hotplug clears, OFF/DS zeros and digital preservation");
 }
 
 static void test_display_bounds(void) {
@@ -379,6 +486,7 @@ int main(void) {
   test_fractional_audio();
   test_audio_queue_bound();
   test_modal_input();
+  test_right_stick_input();
   test_display_bounds();
   test_present_timing_metrics();
   test_renderer_vsync_policy();

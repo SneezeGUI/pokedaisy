@@ -2,7 +2,7 @@
 // hand: change those and run `make -C 3ds tables`. The keys the 3DS / Linux code uses, in strcmp order (pd_tr.h).
 #include "pd_tr.h"
 
-const struct pd_tr_entry pd_tr_table[768] = {
+const struct pd_tr_entry pd_tr_table[769] = {
     { "  HACK", { "  HACK", NULL, NULL, NULL, NULL, NULL, NULL } },
     { "  NONE", { "  NONE", "  AUCUN", "  KEINS", "  NESSUNO", "  NINGUNO", "  NENHUM", "  NENHUM" } },
     { "  SHINY", { "  SHINY", "  CHROMATIQUE", "  SCHILLERND", "  CROMATICO", "  VARIOCOLOR", "  BRILHANTE", "  BRILHANTE" } },
@@ -333,6 +333,7 @@ const struct pd_tr_entry pd_tr_table[768] = {
     { "LOAD STATE", { "LOAD STATE", "CHARGER ÉTAT", "SPIELSTAND LADEN", "CARICA STATO", "CARGAR ESTADO", "CARREGAR ESTADO", "CARREGAR ESTADO" } },
     { "LOADING", { "LOADING", "CHARGEMENT", "LÄDT", "CARICAMENTO", "CARGANDO", "CARREGANDO", "A CARREGAR" } },
     { "LOOK", { "LOOK", "ASPECT", "STIL", "ASPETTO", "ASPECTO", "VISUAL", "ASPETO" } },
+    { "LOOK AROUND", { "LOOK AROUND", "REGARDER", "UMSEHEN", "GUARDA INTORNO", "MIRAR", "OLHAR", "OLHAR" } },
     { "Leave without saving them?", { "Leave without saving them?", "Quitter sans les sauver ?", "Ohne Sichern verlassen?", "Uscire senza salvarle?", "¿Salir sin guardarlos?", "Sair sem salvar?", "Sair sem guardar?" } },
     { "Leave without writing the changes?", { "Leave without writing the changes?", "Quitter sans écrire les changements ?", "Verlassen, ohne die Änderungen zu schreiben?", "Uscire senza scrivere le modifiche?", "¿Salir sin escribir los cambios?", "Sair sem gravar as mudanças?", "Sair sem gravar as alterações?" } },
     { "Level up with beauty", { "Level up with beauty", "Monter de niveau avec la beauté", "Levelaufstieg mit Schönheit", "Salire di livello con la bellezza", "Subir de nivel con belleza", "Subir de nível com beleza", "Subir de nível com beleza" } },
@@ -772,4 +773,4 @@ const struct pd_tr_entry pd_tr_table[768] = {
     { "the game.", { "the game.", "dans le jeu.", "im Spiel ab.", "nel gioco.", "en el juego.", "no jogo.", "no jogo." } },
     { "x%d  (a stack holds %d)", { "x%d  (a stack holds %d)", "x%d  (une pile en contient %d)", "x%d  (ein Stapel fasst %d)", "x%d  (una pila ne tiene %d)", "x%d  (un montón lleva %d)", "x%d  (uma pilha tem %d)", "x%d  (uma pilha tem %d)" } },
 };
-const int pd_tr_table_count = 768;
+const int pd_tr_table_count = 769;

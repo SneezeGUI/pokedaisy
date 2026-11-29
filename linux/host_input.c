@@ -3,6 +3,25 @@
 #include <stdio.h>
 #include <string.h>
 
+void pd_right_stick_clear(struct pd_right_stick *stick) {
+  if (stick)
+    stick->x = stick->y = 0;
+}
+
+void pd_right_stick_axis(struct pd_right_stick *stick, int axis, int value) {
+  if (!stick || (axis != SDL_CONTROLLER_AXIS_RIGHTX && axis != SDL_CONTROLLER_AXIS_RIGHTY))
+    return;
+  if (value > 32767)
+    value = 32767;
+  if (value < -32768)
+    value = -32768;
+  int16_t normalized = (int16_t)(value == -32768 ? -32767 : value);
+  if (axis == SDL_CONTROLLER_AXIS_RIGHTX)
+    stick->x = normalized;
+  else
+    stick->y = normalized;
+}
+
 static const char *const actionIds[PD_ACT_COUNT] = {
     "a", "b", "x", "y", "l1", "r1", "l2", "r2", "l3", "r3", "start", "select", "up", "down", "left", "right",
     "menu", "ff", "rewind", "savestate", "loadstate", "undosave", "undoload", "slotnext", "slotprev",

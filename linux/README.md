@@ -62,6 +62,11 @@ Keyboard: arrows, Z=A, X=B, Enter=Start, Backspace=Select, Q/E=L/R, 1/2=L2/R2, 3
 Escape=the host menu. Every action can be rebound in KEYBOARD. The core's own controls work as on any frontend: X opens
 the companion, L3 the quick menu (each can be rebound in the companion's SETTINGS; F, the Y key, still opens it).
 
+For GB/GBA games on EXPAND, LOOK AROUND in the host's in-game menu and the library SETTINGS defaults to ON; it is not
+a companion SETTINGS row. Push the right stick to move the view; releasing it leaves the view there. Walking with the
+stick released recenters on the player, and pulling in for a close view recenters too. OFF disables right-stick
+movement. This is EXPAND map look-around, not a DS free camera.
+
 START+SELECT (or the controller's Guide / Menu button, or Escape) opens the host menu over the game. It contains
 state/slot and undo actions, HOTKEYS, KEYBOARD, CONTROLLER, AUTO RESUME, REWIND (last ~20 s while on, in a 32 MB
 budget: `POCKET_REWIND_MB`), the cheat, graphics, output and speed controls below, A/B BUTTONS and QUIT (QUIT TO GAME
@@ -112,8 +117,9 @@ implemented.
 VSYNC is AUTO by default or OFF. AUTO follows the display containing the window, uses compatible refresh pacing and
 falls back to a timer when unavailable or when the renderer does not actually wait. GAME SPEED offers 0.25x, 0.5x,
 1x (default), 1.5x, 2x, 3x and 4x. FF SPEED offers 1.5x, 2x, 3x, 4x, 5x, 6x, 8x, 10x and MAX (default). FPS / CPU
-shows separate emulated and presented rates plus average active CPU work in milliseconds over a tumbling two-second
-window. Active work excludes timer sleeps and SDL_RenderPresent/vsync waits; it is not system CPU usage. The separate
+uses an overlay half its former size to show separate emulated and presented rates plus average active CPU work in
+milliseconds over a tumbling two-second window. Active work excludes timer sleeps and SDL_RenderPresent/vsync waits;
+it is not system CPU usage. The separate
 POCKET_PERF=1 diagnostic logger retains its five-second interval.
 
 Hold SELECT and press R2 to fast-forward, or L2 to rewind when enabled. A plain SELECT tap reaches the game on release.

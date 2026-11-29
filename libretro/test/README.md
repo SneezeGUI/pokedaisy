@@ -6,6 +6,8 @@ The default `core-gameplay` CTest is entirely synthetic. It covers the portable 
 
 The `core-cheats` GBA case still runs `pokedaisy_gbc_libretro` through mGBA; it is not armGBA engine coverage. The separate `armgba-cheat-rom` fixture and `armgba-cheat` integration test in `libretro/armgba` directly exercise the armGBA engine. `ds-action-replay` likewise belongs to the DS core build. Registering any of these tests is not a claim that every suite has passed.
 
+`lr-camera` covers the EXPAND camera's deadzone, bounded panning with source-frame intersection, walking/close-scene recentering, zoom, reset and deterministic replay. `core-camera-input` routes signed right-stick values through the real shared core on original GB, GBC and GBA diagnostics. Building `core_gameplay_test` also builds `pd_lr_camera_test`, the diagnostic host and the shared core needed by these tests. To add the armGBA analog route after building the armGBA core, run `python3 libretro/test/test_camera.py build/agent-tests/pd_lr_host build/agent-tests/pokedaisy_gbc_libretro.so build/agent-tests build/agent-armgba/pokedaisy_gba_libretro.so`.
+
 ```sh
 cmake -S libretro -B build/agent-tests -DCMAKE_BUILD_TYPE=Release
 cmake --build build/agent-tests --target core_gameplay_test -j4

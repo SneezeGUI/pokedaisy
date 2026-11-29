@@ -186,6 +186,12 @@ pixels at every step, not resampled with the picture, so it stays as sharp at `1
 sits right under it, `ON` by default: battles, conversations, text boxes and menus ease back in to `1x`, and the
 field eases back out to your step. Each game keeps its own, and a window too small for a step doesn't offer it.
 
+`LOOK AROUND` is in the host's in-game menu and the library's `SETTINGS`, not the companion's `SETTINGS`. It is `ON`
+by default for Game Boy and GBA games. With `EXPAND` active, push the right stick to move the view; let go and it stays
+there. Walking with the stick released recenters the view on your character, and whenever text, a battle or a menu pulls
+the view in close, that close view recenters it too. Set `LOOK AROUND` to `OFF` to disable right-stick movement. This
+does not add a DS free camera.
+
 DS games get the same on the Windows build, drawn by the app's own melonDS engine: the screen sits in the middle of the
 window and the overworld is drawn out to the edges. Battles stay wide too. `ZOOM` steps the whole wide picture out by
 `1.25x`, `1.5x` and `2x` there, so both screens, the HUD and the touch window keep their places. The HUD is drawn after
@@ -225,8 +231,8 @@ and `HACKS`.
 
 The header's first button sorts the games by name or by when you last played them; favorites always come first.
 `SETTINGS` holds `DARK MODE`, `THEME` and `ASPECT` (shared with the companion in your games), the program's own
-`FILTER`, `FF SPEED`, `REWIND`, `AUTO RESUME`, `A/B BUTTONS`, `CONTROLLER`, `KEYBOARD`, `CHEATS`, `GAME OVERLAY`,
-`GRID`, `SMOOTHING`, `GBA COLORS`, `UNLIT`, `ASPECT PLACEMENT`, `FINAL SCALE`, `WINDOW`, `OUTPUT`, `VSYNC`,
+`FILTER`, `FF SPEED`, `REWIND`, `AUTO RESUME`, `A/B BUTTONS`, `CONTROLLER`, `KEYBOARD`, `LOOK AROUND`, `CHEATS`,
+`GAME OVERLAY`, `GRID`, `SMOOTHING`, `GBA COLORS`, `UNLIT`, `ASPECT PLACEMENT`, `FINAL SCALE`, `WINDOW`, `OUTPUT`, `VSYNC`,
 `FPS / CPU` and `GAME SPEED`. The `CHEATS` row here changes the master switch; use a game's B menu to edit its list.
 `BUTTON COLORS` paints the button legend like your device's buttons: `RED A` (the app's colours) or `GREEN A`
 (green A, red B, blue X, yellow Y). `TOOLS` opens the save editor and save trading without leaving the app-style
@@ -319,7 +325,7 @@ in this order: GBA color correction, smoothing, unlit-screen effect, then the se
 | `ASPECT PLACEMENT` | `FIT` (default) preserves aspect at any scale; `ORIGINAL` centers the source at 1:1 and can crop it; `INTEGER` uses the largest whole scale that fits, falling back to `FIT` when the source is larger than the output; `STRETCH` fills the output without preserving aspect. |
 | `FINAL SCALE` | `NEAREST` (default) or `LINEAR`, applied by SDL to the final source-to-window scale, independently of the CPU effects. |
 | `GAME OVERLAY` | `OFF` (default), the procedural `DAISY` border or the plain dark `BEZEL`, drawn around the placed game without covering it. |
-| `FPS / CPU` | `OFF` (default) or `ON`; shows emulated (`EMU`) and presented (`OUT`) FPS plus average active CPU work in milliseconds over a tumbling two-second window. Active work excludes timer sleeps and `SDL_RenderPresent`/vsync waits; it is not a whole-system CPU percentage. The separate `POCKET_PERF=1` diagnostic logger reports every five seconds. |
+| `FPS / CPU` | `OFF` (default) or `ON`; the overlay is half its former size and shows emulated (`EMU`) and presented (`OUT`) FPS plus average active CPU work in milliseconds over a tumbling two-second window. Active work excludes timer sleeps and `SDL_RenderPresent`/vsync waits; it is not a whole-system CPU percentage. The separate `POCKET_PERF=1` diagnostic logger reports every five seconds. |
 
 These effects use bounded CPU intermediate buffers rather than a full-window chain for every pass. Heavy smoothing,
 lighting and filter combinations are still **not guaranteed to sustain 60 FPS**; use the `FPS / CPU` readout to check
@@ -427,6 +433,7 @@ pauses while it's open.
 | `GAME OVERLAY` | `OFF`, `DAISY` or `BEZEL`. |
 | `CHEATS` | Opens the current ROM's cheat editor and master switch (off by default). |
 | `A/B BUTTONS` | `NORMAL` or `SWAPPED`, for devices whose A and B are the other way round. |
+| `LOOK AROUND` | `ON` allows right-stick look-around with `EXPAND` on GB/GBA; `OFF` disables it. |
 | `QUIT` | Leave the game (`QUIT TO GAME LIST` when you picked it from the list). It asks first. |
 
 ### Hotkeys

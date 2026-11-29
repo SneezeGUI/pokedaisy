@@ -23,6 +23,7 @@ def check_overlay_source_policy():
     assert 'gameOverlayNames[] = {"OFF", "DAISY", "BEZEL"}' in SOURCE
     assert '"GAME OVERLAY  %s"' in SOURCE and '"GAME OVERLAY"' in SOURCE
     assert 'static SDL_Texture *overlayTexture;' in SOURCE
+    assert 'static SDL_Texture *performanceTexture;' in SOURCE
     assert 'static SDL_Texture *borderTexture;' in SOURCE
     frame = source_section('static SDL_Rect frame_place', '/* The overlay (notices')
     assert 'pd_host_overlay_viewport((size_t)frameW, (size_t)frameH, (size_t)ow, (size_t)oh, &fit)' in frame
@@ -44,8 +45,10 @@ def check_overlay_source_policy():
     menu = source_section('enum { M_RESUME', 'static void run_game')
     assert menu.index('M_GAME_OVERLAY') < menu.index('M_CHEATS') < menu.index('M_QUIT')
     assert 'M_GAME_OVERLAY, M_CHEATS, M_QUIT' in menu
+    assert menu.index('M_SWAP') < menu.index('M_LOOK') < menu.index('M_GRID')
     library = source_section('enum {\n  LIB_FILTER', 'static const char *lib_label')
     assert library.index('LIB_CHEATS') < library.index('LIB_GAME_OVERLAY') < library.index('LIB_GRID')
+    assert library.index('LIB_KEYBOARD') < library.index('LIB_LOOK') < library.index('LIB_CHEATS')
     linux_cmake = (ROOT / 'CMakeLists.txt').read_text()
     windows_cmake = (ROOT.parent / 'windows/CMakeLists.txt').read_text()
     assert 'host_overlay.c' in linux_cmake and '../linux/host_overlay.c' in windows_cmake
@@ -79,6 +82,16 @@ def run(data, script=None, frames=30, window=None, shot=None, resize=None, extra
     if shot is not None:
         command += ['--shot', str(shot)]
     result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=90)
+    assert result.returncode == 0, result.stderr[-5000:]
+    return result.stderr
+
+
+def run_library(data, script=None, frames=30):
+    env = dict(base)
+    if script is not None:
+        env['POCKET_KEYS'] = script
+    result = subprocess.run([str(binary), '--data', str(data), '--frames', str(frames)],
+                            env=env, capture_output=True, text=True, timeout=90)
     assert result.returncode == 0, result.stderr[-5000:]
     return result.stderr
 
@@ -150,6 +163,41 @@ def pixel(image, x, y):
     return tuple(rows[y][x * bpp:x * bpp + 3])
 
 
+def assert_performance_half_size(image, scale, fixed_text=True):
+    width, height = image[:2]
+    background = (24, 24, 24)
+    x0 = y0 = 2 * scale
+    filtered_edge = 1 if scale > 1 and scale % 2 else 0
+    solid_x, solid_y = x0 + filtered_edge, y0 + filtered_edge
+    assert pixel(image, solid_x, solid_y) == background, (scale, pixel(image, solid_x, solid_y))
+    x1 = solid_x
+    while x1 < width and pixel(image, x1, solid_y) == background:
+        x1 += 1
+    y1 = solid_y
+    while y1 < height and pixel(image, solid_x, y1) == background:
+        y1 += 1
+    box_width = x1 - solid_x + 2 * filtered_edge
+    box_height = y1 - solid_y + filtered_edge
+    tolerance = 0 if scale % 2 == 0 else 1
+    # Before the change the first-frame box was (4,4,227,20) in logical pixels; now every linear dimension is half.
+    if fixed_text:
+        assert abs(2 * box_width - 227 * scale) <= tolerance, (scale, box_width)
+    assert box_height == 10 * scale, (scale, box_height)
+
+    # The invariant capital E formerly occupied a 5x9 ink box at (11,12). Isolate it from the following M.
+    ink = [(x, y) for y in range(4 * scale, 12 * scale)
+           for x in range(5 * scale, 17 * scale // 2)
+           if min(pixel(image, x, y)) > 100]
+    assert ink, (scale, 'missing performance text')
+    ex0, ey0 = min(x for x, y in ink), min(y for x, y in ink)
+    ex1, ey1 = max(x for x, y in ink), max(y for x, y in ink)
+    ew, eh = ex1 - ex0 + 1, ey1 - ey0 + 1
+    assert abs(2 * ex0 - 11 * scale) <= tolerance, (scale, ex0)
+    assert ey0 == 6 * scale, (scale, ey0)
+    assert abs(2 * ew - 5 * scale) <= tolerance, (scale, ew)
+    assert abs(2 * eh - 9 * scale) <= tolerance, (scale, eh)
+
+
 def assert_border_and_cutout(off, on, viewport, mode, size, log):
     width, height = size
     assert on[:2] == off[:2] == size
@@ -186,7 +234,7 @@ with tempfile.TemporaryDirectory(prefix='pd-host-graphics-host-') as temporary:
     data = data_dir('menu')
     # Preserve every old row through A/B BUTTONS; CHEATS remains immediately before QUIT for its existing navigation.
     # VSYNC is deliberately left AUTO.
-    actions = {11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25}
+    actions = {11, 12, 15, 16, 17, 18, 19, 20, 21, 22, 24, 25, 26}
     script, frames = menu_script(actions)
     log = run(data, script, frames)
     ini = settings(data)
@@ -204,6 +252,7 @@ with tempfile.TemporaryDirectory(prefix='pd-host-graphics-host-') as temporary:
         'output_preset': '2',       # 1440p60
         'vsync_off': '0',           # AUTO
         'performance_overlay': '1',
+        'look_around': '1',         # default ON
         'game_speed': '3',          # 1.5x
         'auto_resume': '0',
         'cheats_enabled': '0',
@@ -219,10 +268,34 @@ with tempfile.TemporaryDirectory(prefix='pd-host-graphics-host-') as temporary:
     for key, value in expected.items():
         assert settings(data).get(key) == value, key
 
+    # LOOK AROUND starts ON and toggles OFF/ON through both the in-game host row and the library SETTINGS row.
+    look = data_dir('look-host')
+    script, frames = menu_script({14})
+    for value in ('0', '1'):
+        run(look, script, frames)
+        assert settings(look).get('look_around') == value, settings(look)
+        run(look, frames=8)
+        assert settings(look).get('look_around') == value, settings(look)
+    library_look = data_dir('look-library')
+    library_script = ','.join(['10:y'] + [f'{20 + 10 * i}:down' for i in range(10)] + ['120:a'])
+    for value in ('0', '1'):
+        run_library(library_look, library_script, 150)
+        assert settings(library_look).get('look_around') == value, settings(library_look)
+        run_library(library_look, frames=8)
+        assert settings(library_look).get('look_around') == value, settings(library_look)
+
+    performance_setting = data_dir('performance-setting', 'performance_overlay=0\n')
+    script, frames = menu_script({24})
+    for value in ('1', '0'):
+        run(performance_setting, script, frames)
+        assert settings(performance_setting).get('performance_overlay') == value
+        run(performance_setting, frames=8)
+        assert settings(performance_setting).get('performance_overlay') == value
+
     # Environment-forced fullscreen exits on the first WINDOW activation, not the second. The actual
     # windowed state is what gets persisted and used on an ordinary restart.
     forced = data_dir('forced-fullscreen')
-    script, frames = menu_script({20})
+    script, frames = menu_script({21})
     log = run(forced, script, frames, extra={'POCKET_FULLSCREEN': '1'})
     assert settings(forced).get('fullscreen') == '0', settings(forced)
     assert 'windowed' in log, log[-3000:]
@@ -232,7 +305,7 @@ with tempfile.TemporaryDirectory(prefix='pd-host-graphics-host-') as temporary:
 
     # The same fixed row wraps DAISY -> BEZEL -> OFF across restarts; CHEATS still immediately precedes QUIT.
     bezel = data_dir('overlay-bezel', 'game_overlay=1\n')
-    script, frames = menu_script({25})
+    script, frames = menu_script({26})
     run(bezel, script, frames)
     assert settings(bezel).get('game_overlay') == '2', settings(bezel)
     run(bezel, frames=8)
@@ -246,7 +319,7 @@ with tempfile.TemporaryDirectory(prefix='pd-host-graphics-host-') as temporary:
     # Legacy combined modes migrate into independent passes on the next ordinary settings save.
     for mode, key, value in ((4, 'gba_colors', '1'), (5, 'smoothing', '1')):
         migrated = data_dir(f'legacy-{mode}', f'display_filter={mode}\n')
-        script, frames = menu_script({23})
+        script, frames = menu_script({24})
         run(migrated, script, frames)
         ini = settings(migrated)
         assert ini['display_filter'] == '0' and ini[key] == value, ini
@@ -286,5 +359,22 @@ with tempfile.TemporaryDirectory(prefix='pd-host-graphics-host-') as temporary:
             if resize:
                 assert on_log.count('Game overlay: DAISY') == 2, on_log[-4000:]
 
-print('PASS real graphics menu persistence/restart, all overlay values, two-size border/cutout pixels, '
-      'resize/filter/placement, legacy migration, AUTO vsync and fractional-FF thumbnails')
+    # Real diagnostic pixels: the original box/font are exactly half at even scale, with only raster rounding at odd scale.
+    for case_index, (size, scale) in enumerate([((480, 320), 1), ((640, 480), 2), ((1024, 768), 3)]):
+        performance = data_dir(f'performance-pixels-{case_index}', 'performance_overlay=1\nauto_resume=0\n')
+        shot = performance / 'capture.png'
+        run(performance, frames=1, window=f'{size[0]}x{size[1]}', shot=shot)
+        image = read_png(shot)
+        assert image[:2] == size, (image[:2], size)
+        assert_performance_half_size(image, scale)
+
+    resized = data_dir('performance-resize', 'performance_overlay=1\nauto_resume=0\n')
+    shot = resized / 'capture.png'
+    run(resized, frames=30, window='500x320', shot=shot, resize='20:640x480')
+    image = read_png(shot)
+    assert image[:2] == (640, 480)
+    assert_performance_half_size(image, 2, fixed_text=False)
+
+print('PASS real graphics menu persistence/restart, LOOK AROUND OFF/ON in host and library, all overlay values, '
+      'two-size border/cutout pixels, three-size half-scale FPS/CPU box/font pixels, performance resize and OFF/ON '
+      'persistence, resize/filter/placement, legacy migration, AUTO vsync and fractional-FF thumbnails')

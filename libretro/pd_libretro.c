@@ -19,6 +19,7 @@
 #include "gb_field.h"
 #include "polished_field.h"
 #include "pd_binput.h"
+#include "pd_lr_camera.h"
 #include "pd_lr_gameplay.h"
 #include "pd_lr_mem.h"
 #include "polished_action_data.h"
@@ -48,6 +49,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include "pd_fs.h"
 
 bool pd_lr_read_memory(void *ctx, uint32_t a, void *out, size_t n);
@@ -322,7 +324,6 @@ static inline uint16_t to565(uint32_t p) {
 
 /* Frame cost by section, for finding what makes a mode slow: compiled in only with -DPD_PROFILE. */
 #ifdef PD_PROFILE
-#include <time.h>
 static double pf_now(void) {
   struct timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
@@ -692,6 +693,9 @@ static bool quick_key(void) {
 
 /* What mGBA reads while its frame runs. */
 static int16_t masked_input(unsigned port, unsigned device, unsigned index, unsigned id) {
+  if (port == 0 && device == RETRO_DEVICE_ANALOG && index == RETRO_DEVICE_INDEX_ANALOG_RIGHT &&
+      (id == RETRO_DEVICE_ID_ANALOG_X || id == RETRO_DEVICE_ID_ANALOG_Y))
+    return realInput ? realInput(port, device, index, id) : 0;
   if (port != 0 || device != RETRO_DEVICE_JOYPAD)
     return 0;
   const unsigned keys = shortcutExclusive ? shortcutKeys :
@@ -965,29 +969,86 @@ static void draw_hud(void) {
 /* ---- game-code layer: EXPAND (pk_wide), the field read, WILD ENCOUNTERS ---- */
 
 
+static struct pd_lr_camera camera;
+static int cameraAspect = -1, cameraPanelW, cameraPanelH;
+static int16_t cameraStickX, cameraStickY;
+static struct timespec cameraTime;
+static bool cameraTimeValid;
+
+static void camera_reset(void) {
+  pd_lr_camera_reset(&camera);
+  cameraAspect = settings.aspect;
+  cameraPanelW = panelW;
+  cameraPanelH = panelH;
+  cameraTimeValid = false;
+}
+static void camera_sync(void) {
+  if (cameraAspect != settings.aspect || cameraPanelW != panelW || cameraPanelH != panelH)
+    camera_reset();
+}
+static void camera_poll(void) {
+  cameraStickX = masked_input(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X);
+  cameraStickY = masked_input(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y);
+}
+static float camera_delta(void) {
+  struct timespec now;
+#ifdef _WIN32
+  const bool valid = timespec_get(&now, TIME_UTC) != 0;
+#else
+  const bool valid = clock_gettime(CLOCK_MONOTONIC, &now) == 0;
+#endif
+  if (!valid) {
+    cameraTimeValid = false;
+    return 1.0f / 60.0f;
+  }
+  double dt = 0;
+  if (cameraTimeValid)
+    dt = (double)(now.tv_sec - cameraTime.tv_sec) + (double)(now.tv_nsec - cameraTime.tv_nsec) / 1e9;
+  cameraTime = now;
+  cameraTimeValid = true;
+  return dt > 0 ? (float)dt : 0;
+}
+
 /* The EXPAND window for the canvas and a fw x fh game: the canvas itself, in game pixels (pk_wide's largest view at
  * most), never smaller than the game, even margins. The canvas is the panel over a whole scale (canvas_for), so the
  * frontend shows it back at that scale: 1x the game's own pixels. ZOOM's steps grow this canvas (canvas_for), the game
  * stays 1:1 in it and the frontend scales all of it down (draw_game), which is the map further out. */
-static void wide_window(unsigned fw, unsigned fh, unsigned *w, unsigned *h) {
-  int width = CW / canvasScale, height = CH / canvasScale;
+static void wide_size(unsigned fw, unsigned fh, int width, int height, unsigned *w, unsigned *h) {
   unsigned x = (unsigned)width, y = (unsigned)height;
   x = x > PK_WIDE_MAX_VIEW_W ? PK_WIDE_MAX_VIEW_W : x < fw ? fw : x;
   y = y > PK_WIDE_MAX_VIEW_H ? PK_WIDE_MAX_VIEW_H : y < fh ? fh : y;
   *w = x - ((x - fw) & 1);
   *h = y - ((y - fh) & 1);
 }
+static void wide_window(unsigned fw, unsigned fh, unsigned *w, unsigned *h) {
+  wide_size(fw, fh, CW / canvasScale, CH / canvasScale, w, h);
+}
+static float wide_speed_scale(unsigned fw, unsigned fh) {
+  if (!panelW)
+    return 1;
+  int width, height;
+  unsigned w, h;
+  canvas_for((int)fw, (int)fh, CANVAS_EXPAND, 0, &width, &height);
+  wide_size(fw, fh, width, height, &w, &h);
+  return w && wideW > w ? (float)wideW / w : 1;
+}
 
 static bool rewinding;   // the frontend is rewinding: the camera stays where the aspect put it (no AUTO ZOOM IN on the odd frames)
 /* The window for this frame, in the game frame's pixels (and wideW x wideH set). */
 static struct PkWideView wide_rect(unsigned fw, unsigned fh) {
   wide_window(fw, fh, &wideW, &wideH);
-  return (struct PkWideView){((int)fw - (int)wideW) / 2, ((int)fh - (int)wideH) / 2, (int)wideW, (int)wideH};
+  const unsigned directions = 1u << UP | 1u << DOWN | 1u << LEFT | 1u << RIGHT;
+  const struct pd_lr_camera_input input = {
+      .frameW = (int)fw, .frameH = (int)fh, .viewW = (int)wideW, .viewH = (int)wideH,
+      .scene = pk_wide_scene(), .walking = (held & directions) != 0,
+      .stickX = cameraStickX, .stickY = cameraStickY, .speedScale = wide_speed_scale(fw, fh),
+  };
+  return pd_lr_camera_step(&camera, &input, camera_delta());
 }
 
 #ifdef PD_WIDECHECK
-/* EXPAND's ground rule: the rebuilt window's middle (the game's own 240x160) must equal the frame the emulator drew, pixel
- * for pixel. Counted per frame while the scene is the field; a summary at unload (-DPD_WIDECHECK, a test build only). */
+/* EXPAND's ground rule: the part of the game's own frame inside the rebuilt window must equal the frame the emulator
+ * drew, pixel for pixel. Counted per frame while the scene is the field; a summary at unload (-DPD_WIDECHECK, a test build only). */
 static unsigned wcAll, wcField, wcBad, wcWorst;
 static int wcFirstFrame = -1, wcFirstX, wcFirstY;
 static void wide_check(unsigned fw, unsigned fh, struct PkWideView v) {
@@ -997,12 +1058,15 @@ static void wide_check(unsigned fw, unsigned fh, struct PkWideView v) {
   wcField++;
   unsigned bad = 0;
   for (unsigned y = 0; y < fh; y++)
-    for (unsigned x = 0; x < fw; x++)
+    for (unsigned x = 0; x < fw; x++) {
+      if ((int)x < v.x || (int)x >= v.x + v.w || (int)y < v.y || (int)y >= v.y + v.h)
+        continue;
       if (wideFrame[(size_t)((int)y - v.y) * wideW + (size_t)((int)x - v.x)] != wideSource[y * fw + x]) {
         if (!bad && wcFirstFrame < 0)
           wcFirstFrame = (int)wcAll, wcFirstX = (int)x, wcFirstY = (int)y;
         bad++;
       }
+    }
   if (bad) {
     wcBad++;
     if (bad > wcWorst)
@@ -1612,6 +1676,7 @@ RETRO_API bool retro_load_game(const struct retro_game_info *g) {
   pd_look_apply(&game, &settings); // DARK MODE (pd_game_detect applied the game's windows with no settings)
   autoRunFlip = 0;
   read_options(); // the frontend's ASPECT, over the file's own
+  camera_reset();
   // A resident frontend loads the core again in the same process: nothing of the last game may survive.
   memset(&snap, 0, sizeof snap);
   memset(&hudState, 0, sizeof hudState);
@@ -1722,6 +1787,7 @@ RETRO_API bool retro_load_game(const struct retro_game_info *g) {
 /** After a state load or a reset the game is another one: nothing the layer had started may finish in it (a FLY's warp,
  * the bike's registered item put back, a Game Boy action withdrawn), and EXPAND's RAM history is from before the jump. */
 static void layer_jump(void) {
+  camera_reset();
   takeOff = flightFrame = false;
   scenicAsk = 0;
   pk_flight_reset();
@@ -1964,6 +2030,7 @@ RETRO_API void retro_run(void) {
   apply_panel_option();  // so can its window: the canvas is laid out for the panel again when that changes
   zoom_host_update();    // the companion's ZOOM list follows the game's size and the window
   canvas_update(true);   // the companion's ASPECT / ZOOM may have changed: resize only when it does
+  camera_sync();
   quickBtn = key_of(settings.quickBtn);
   companionBtn = key_of(settings.companionBtn);
   hudBtn = key_of(settings.hudBtn);
@@ -1971,6 +2038,7 @@ RETRO_API void retro_run(void) {
   // quick menu, HUD cursor), where a frontend that refreshes the pad in its poll left every button frozen.
   PD_BE_INPUT_POLL();
   poll_keys();
+  camera_poll();
   shortcutBlocked &= held;
   const bool fieldRunning = polishedActions && gameplay.input.field.result == PD_FIELD_RUNNING;
   const bool inputRunning = gameplay.battleActions && pd_binput_exclusive(&gameplay.input);

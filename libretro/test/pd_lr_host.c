@@ -2,6 +2,7 @@
  *   pd_lr_host CORE ROM SAVEDIR [-o key=value]... [-p FRAME:BUTTON[:HOLD]]... [-d FRAME:FILE.ppm]... [-n FRAMES] [-R FRAME: unload and load again after it] [-s SAVE.srm]
  *   [-w FRAME:OFFSET:HEX] [-r FRAME:OFFSET:N] (system RAM poke / peek) [-m FRAME:RAM-BINARY] [-b FRAME:ADDRESS:N] (memory-map peek)
  *   [-c FRAME:INDEX:ENABLED:CODE] [-C FRAME] [-S FRAME:STATE] [-L FRAME:STATE] (set/reset cheats, save/load a state)
+ *   [-a FRAME:X:Y[:HOLD]] (right-stick signed 16-bit values; PD_ANALOG_LOG=1 logs analog queries)
  * BUTTON: a b select start right left up down r l x y l2 r2 l3. -r: write the frontend's view of the last frame size. CODE '-' is NULL. */
 #define _GNU_SOURCE
 #include "libretro.h"
@@ -16,6 +17,8 @@ static struct { const char *k, *v; } opts[64];
 static int nopts;
 static struct { int frame, button, hold; } presses[256];
 static int npress;
+static struct { int frame, hold, x, y; } analogs[64];
+static int nanalog;
 /* -w FRAME:OFFSET:HEX - bytes written into the core's system RAM after that frame (a Game Boy core: Color WRAM, C000
  * at 0 and bank N's D000 at N * 0x1000), or read: -r FRAME:OFFSET:N prints N bytes. */
 static struct { int frame; long off; char *hex; int n; } pokes[64];
@@ -88,7 +91,17 @@ static void poll(void) {}
 static struct { int frame, hold; double fx, fy; } touches[64];
 static int ntouch;
 static int16_t input(unsigned port, unsigned dev, unsigned idx, unsigned id) {
-  (void)idx;
+  if (!port && dev == RETRO_DEVICE_ANALOG) {
+    int value = 0;
+    if (idx == RETRO_DEVICE_INDEX_ANALOG_RIGHT && (id == RETRO_DEVICE_ID_ANALOG_X || id == RETRO_DEVICE_ID_ANALOG_Y)) {
+      for (int i = 0; i < nanalog; i++)
+        if (frame >= analogs[i].frame && frame < analogs[i].frame + analogs[i].hold)
+          value = id == RETRO_DEVICE_ID_ANALOG_X ? analogs[i].x : analogs[i].y;
+    }
+    if (getenv("PD_ANALOG_LOG"))
+      fprintf(stderr, "analog %d %u %u %d\n", frame, idx, id, value);
+    return (int16_t)value;
+  }
   if (!port && dev == RETRO_DEVICE_POINTER) {
     for (int i = 0; i < ntouch; i++)
       if (frame >= touches[i].frame && frame < touches[i].frame + touches[i].hold) {
@@ -145,6 +158,11 @@ int main(int argc, char **argv) {
       for (int j = 0; j < 16; j++) if (!strcmp(names[j], b)) k = j;
       if (k < 0) return 2;
       presses[npress].frame = f; presses[npress].button = k; presses[npress++].hold = h;
+    } else if (!strcmp(argv[i], "-a")) {
+      int hold = 3;
+      if (nanalog >= 64 || sscanf(argv[i + 1], "%d:%d:%d:%d", &analogs[nanalog].frame, &analogs[nanalog].x,
+                                  &analogs[nanalog].y, &hold) < 3) return 2;
+      analogs[nanalog++].hold = hold;
     } else if (!strcmp(argv[i], "-d")) { char *c = strchr(argv[i + 1], ':'); *c = 0; dumps[ndump].frame = atoi(argv[i + 1]); dumps[ndump++].file = c + 1; }
     else if (!strcmp(argv[i], "-m")) {
       char *a = argv[i + 1], *c = strchr(a, ':'), *c2 = c ? strchr(c + 1, ':') : NULL;
