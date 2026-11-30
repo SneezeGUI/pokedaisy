@@ -115,11 +115,16 @@ struct pocket_display_gl {
   char renderer[256];
   char error[512];
   GLuint source_texture;
+  GLuint hq3x_lut;
   size_t source_width;
   size_t source_height;
   struct gl_target targets[FX_TARGETS];
   GLuint xbrz_program;
   GLuint fx_programs[FX_TARGETS];
+  GLuint sharp_bilinear_program;
+  GLuint bilinear_program;
+  GLuint cas_program;
+  GLuint hq3x_programs[2];
   GLuint vao;
   GLuint vbo;
   uint8_t *pixels;
@@ -132,6 +137,7 @@ struct pocket_display_gl {
 
 #ifdef POCKET_DISPLAY_GL_TEST
 static bool test_fail_window_creation;
+static bool test_fail_draw;
 #endif
 
 static void set_error(struct pocket_display_gl *gl, const char *format, ...) {
@@ -150,6 +156,10 @@ static bool frame_layout(size_t width, size_t height, size_t *stride, size_t *by
     return false;
   *bytes = height * *stride;
   return true;
+}
+
+static bool fixed_3x(enum pocket_display_gl_mode mode) {
+  return mode == POCKET_DISPLAY_GL_SCALEFX || mode == POCKET_DISPLAY_GL_HQ3X;
 }
 
 static bool scaled_size(size_t width, size_t height, unsigned scale, size_t *out_width, size_t *out_height) {
@@ -200,11 +210,13 @@ static bool restore_attributes(struct pocket_display_gl *gl, const struct gl_sav
 
 static void clear_objects(struct pocket_display_gl *gl) {
   gl->xbrz_program = 0;
+  gl->sharp_bilinear_program = gl->bilinear_program = gl->cas_program = 0;
+  gl->hq3x_programs[0] = gl->hq3x_programs[1] = 0;
   for (unsigned i = 0; i < FX_TARGETS; i++) {
     gl->fx_programs[i] = 0;
     memset(&gl->targets[i], 0, sizeof gl->targets[i]);
   }
-  gl->source_texture = 0;
+  gl->source_texture = gl->hq3x_lut = 0;
   gl->source_width = gl->source_height = 0;
   gl->vbo = gl->vao = 0;
 }
@@ -213,6 +225,15 @@ static void delete_objects(struct pocket_display_gl *gl) {
   struct gl_api *api = &gl->api;
   if (gl->xbrz_program)
     api->DeleteProgram(gl->xbrz_program);
+  if (gl->sharp_bilinear_program)
+    api->DeleteProgram(gl->sharp_bilinear_program);
+  if (gl->bilinear_program)
+    api->DeleteProgram(gl->bilinear_program);
+  if (gl->cas_program)
+    api->DeleteProgram(gl->cas_program);
+  for (unsigned i = 0; i < 2; i++)
+    if (gl->hq3x_programs[i])
+      api->DeleteProgram(gl->hq3x_programs[i]);
   for (unsigned i = 0; i < FX_TARGETS; i++) {
     if (gl->fx_programs[i])
       api->DeleteProgram(gl->fx_programs[i]);
@@ -223,6 +244,8 @@ static void delete_objects(struct pocket_display_gl *gl) {
   }
   if (gl->source_texture)
     api->DeleteTextures(1, &gl->source_texture);
+  if (gl->hq3x_lut)
+    api->DeleteTextures(1, &gl->hq3x_lut);
   if (gl->vbo)
     api->DeleteBuffers(1, &gl->vbo);
   if (gl->vao)
@@ -415,6 +438,41 @@ static void texture_parameters(struct pocket_display_gl *gl) {
   api->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
 }
 
+static bool create_hq3x_lut(struct pocket_display_gl *gl) {
+  static const uint8_t weights[][4] = {{1, 0, 0, 0}, {3, 0, 1, 0}, {3, 0, 0, 1}, {3, 1, 0, 0},
+                                       {2, 0, 1, 1}, {2, 0, 7, 7}, {7, 0, 0, 1}, {7, 0, 1, 0},
+                                       {0, 0, 1, 1}, {1, 0, 0, 3}, {1, 0, 3, 0}};
+  const size_t bytes = 256 * 144 * 4;
+  uint8_t *rgba = grow(gl->upload, &gl->upload_capacity, bytes);
+  if (!rgba) {
+    set_error(gl, "Could not allocate %zu bytes for the HQ3X lookup texture", bytes);
+    return false;
+  }
+  gl->upload = rgba;
+  for (size_t i = 0; i < 256 * 144; i++) {
+    char digit = pocket_display_gl_hq3x_lut_indices[i];
+    unsigned index = digit >= '0' && digit <= '9' ? (unsigned)(digit - '0')
+                     : digit >= 'A' && digit <= 'F' ? (unsigned)(digit - 'A' + 10)
+                                                    : 99;
+    if (index >= sizeof weights / sizeof weights[0]) {
+      set_error(gl, "Invalid embedded HQ3X lookup data at pixel %zu", i);
+      return false;
+    }
+    memcpy(rgba + i * 4, weights[index], 4);
+  }
+  struct gl_api *api = &gl->api;
+  api->GenTextures(1, &gl->hq3x_lut);
+  if (!gl->hq3x_lut) {
+    set_error(gl, "OpenGL HQ3X lookup texture creation failed");
+    return false;
+  }
+  api->ActiveTexture(GL_TEXTURE0);
+  api->BindTexture(GL_TEXTURE_2D, gl->hq3x_lut);
+  texture_parameters(gl);
+  api->TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 256, 144, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+  return check_gl(gl, "HQ3X lookup texture upload");
+}
+
 static bool create_target(struct pocket_display_gl *gl, struct gl_target *target) {
   struct gl_api *api = &gl->api;
   api->GenTextures(1, &target->texture);
@@ -548,6 +606,10 @@ static bool initialize_gpu(struct pocket_display_gl *gl) {
   api->ActiveTexture(GL_TEXTURE0);
   api->BindTexture(GL_TEXTURE_2D, gl->source_texture);
   texture_parameters(gl);
+  if (gl->mode == POCKET_DISPLAY_GL_SHARP_BILINEAR) {
+    api->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    api->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  }
   api->PixelStorei(GL_UNPACK_ALIGNMENT, 1);
   api->PixelStorei(GL_PACK_ALIGNMENT, 1);
   api->Disable(GL_DEPTH_TEST);
@@ -563,7 +625,7 @@ static bool initialize_gpu(struct pocket_display_gl *gl) {
     gl->xbrz_program = link_program(gl, pocket_display_gl_xbrz_shader, "xBRZ");
     ok = gl->xbrz_program && create_target(gl, &gl->targets[4]) &&
          resize_target(gl, &gl->targets[4], 1, 1, GL_RGBA8);
-  } else {
+  } else if (gl->mode == POCKET_DISPLAY_GL_SCALEFX) {
     const char *const sources[FX_TARGETS] = {
         pocket_display_gl_scalefx_pass0_shader, pocket_display_gl_scalefx_pass1_shader,
         pocket_display_gl_scalefx_pass2_shader, pocket_display_gl_scalefx_pass3_shader,
@@ -577,6 +639,23 @@ static bool initialize_gpu(struct pocket_display_gl *gl) {
          resize_target(gl, &gl->targets[1], 1, 1, GL_RGBA16F) &&
          resize_target(gl, &gl->targets[2], 1, 1, GL_RGBA8) &&
          resize_target(gl, &gl->targets[3], 1, 1, GL_RGBA8) &&
+         resize_target(gl, &gl->targets[4], 1, 1, GL_RGBA8);
+  } else if (gl->mode == POCKET_DISPLAY_GL_SHARP_BILINEAR) {
+    gl->sharp_bilinear_program = link_program(gl, pocket_display_gl_sharp_bilinear_shader, "sharp-bilinear");
+    ok = gl->sharp_bilinear_program && create_target(gl, &gl->targets[4]) &&
+         resize_target(gl, &gl->targets[4], 1, 1, GL_RGBA8);
+  } else if (gl->mode == POCKET_DISPLAY_GL_CAS) {
+    gl->bilinear_program = link_program(gl, pocket_display_gl_bilinear_shader, "CAS bilinear prescale");
+    gl->cas_program = link_program(gl, pocket_display_gl_cas_shader, "CAS");
+    ok = gl->bilinear_program && gl->cas_program && create_target(gl, &gl->targets[0]) &&
+         create_target(gl, &gl->targets[4]) && resize_target(gl, &gl->targets[0], 1, 1, GL_RGBA8) &&
+         resize_target(gl, &gl->targets[4], 1, 1, GL_RGBA8);
+  } else {
+    gl->hq3x_programs[0] = link_program(gl, pocket_display_gl_hq3x_pass0_shader, "HQ3X pattern");
+    gl->hq3x_programs[1] = link_program(gl, pocket_display_gl_hq3x_pass1_shader, "HQ3X resolve");
+    ok = gl->hq3x_programs[0] && gl->hq3x_programs[1] && create_target(gl, &gl->targets[0]) &&
+         create_target(gl, &gl->targets[4]) && create_hq3x_lut(gl) &&
+         resize_target(gl, &gl->targets[0], 1, 1, GL_RGBA8) &&
          resize_target(gl, &gl->targets[4], 1, 1, GL_RGBA8);
   }
   if (!ok)
@@ -624,8 +703,9 @@ static void pass_uniforms(struct pocket_display_gl *gl, GLuint program, size_t i
   uniform_size(gl, program, "OutputSize", output_width, output_height);
 }
 
-static void draw_pass(struct pocket_display_gl *gl, GLuint program, struct gl_target *output, GLuint source,
-                      size_t source_width, size_t source_height, GLuint second, const char *second_name) {
+static void draw_pass_ex(struct pocket_display_gl *gl, GLuint program, struct gl_target *output, GLuint source,
+                         size_t source_width, size_t source_height, GLuint second, const char *second_name,
+                         GLuint third, const char *third_name) {
   struct gl_api *api = &gl->api;
   api->UseProgram(program);
   pass_uniforms(gl, program, source_width, source_height, output->width, output->height);
@@ -640,10 +720,20 @@ static void draw_pass(struct pocket_display_gl *gl, GLuint program, struct gl_ta
       uniform_size(gl, program, "PassPrev5InputSize", source_width, source_height);
     }
   }
+  if (third_name) {
+    api->ActiveTexture(GL_TEXTURE2);
+    api->BindTexture(GL_TEXTURE_2D, third);
+    uniform_int(gl, program, third_name, 2);
+  }
   api->BindFramebuffer(GL_FRAMEBUFFER, output->fbo);
   api->Viewport(0, 0, (GLsizei)output->width, (GLsizei)output->height);
   api->BindVertexArray(gl->vao);
   api->DrawArrays(GL_TRIANGLES, 0, 3);
+}
+
+static void draw_pass(struct pocket_display_gl *gl, GLuint program, struct gl_target *output, GLuint source,
+                      size_t source_width, size_t source_height, GLuint second, const char *second_name) {
+  draw_pass_ex(gl, program, output, source, source_width, source_height, second, second_name, 0, NULL);
 }
 
 static bool upload_source(struct pocket_display_gl *gl, const uint8_t *src, size_t width, size_t height,
@@ -699,12 +789,48 @@ static bool render_gpu(struct pocket_display_gl *gl, const uint8_t *src, size_t 
                        size_t scaled_height) {
   if (!check_gl(gl, "frame start") || !upload_source(gl, src, src_width, src_height, src_stride))
     return false;
+#ifdef POCKET_DISPLAY_GL_TEST
+  if (test_fail_draw) {
+    test_fail_draw = false;
+    set_error(gl, "Simulated OpenGL draw failure");
+    return false;
+  }
+#endif
   if (gl->mode == POCKET_DISPLAY_GL_XBRZ) {
     struct gl_target *output = &gl->targets[4];
     if (!resize_target(gl, output, dst_width, dst_height, GL_RGBA8))
       return false;
     draw_pass(gl, gl->xbrz_program, output, gl->source_texture, src_width, src_height, 0, NULL);
     return check_gl(gl, "xBRZ draw") && read_target(gl, output, gl->pixels);
+  }
+  if (gl->mode == POCKET_DISPLAY_GL_SHARP_BILINEAR) {
+    struct gl_target *output = &gl->targets[4];
+    if (!resize_target(gl, output, dst_width, dst_height, GL_RGBA8))
+      return false;
+    draw_pass(gl, gl->sharp_bilinear_program, output, gl->source_texture, src_width, src_height, 0, NULL);
+    return check_gl(gl, "sharp-bilinear draw") && read_target(gl, output, gl->pixels);
+  }
+  if (gl->mode == POCKET_DISPLAY_GL_CAS) {
+    struct gl_target *scaled = &gl->targets[0], *output = &gl->targets[4];
+    if (!resize_target(gl, scaled, dst_width, dst_height, GL_RGBA8) ||
+        !resize_target(gl, output, dst_width, dst_height, GL_RGBA8))
+      return false;
+    draw_pass(gl, gl->bilinear_program, scaled, gl->source_texture, src_width, src_height, 0, NULL);
+    draw_pass(gl, gl->cas_program, output, scaled->texture, dst_width, dst_height, 0, NULL);
+    return check_gl(gl, "CAS draws") && read_target(gl, output, gl->pixels);
+  }
+  if (gl->mode == POCKET_DISPLAY_GL_HQ3X) {
+    struct gl_target *pattern = &gl->targets[0], *output = &gl->targets[4];
+    if (!resize_target(gl, pattern, src_width, src_height, GL_RGBA8) ||
+        !resize_target(gl, output, scaled_width, scaled_height, GL_RGBA8))
+      return false;
+    draw_pass(gl, gl->hq3x_programs[0], pattern, gl->source_texture, src_width, src_height, 0, NULL);
+    draw_pass_ex(gl, gl->hq3x_programs[1], output, pattern->texture, src_width, src_height, gl->source_texture,
+                 "OrigTexture", gl->hq3x_lut, "LUT");
+    if (!check_gl(gl, "HQ3X draws"))
+      return false;
+    uint8_t *readback = scaled_width == dst_width && scaled_height == dst_height ? gl->pixels : gl->scaled;
+    return read_target(gl, output, readback);
   }
 
   struct gl_target *metrics = &gl->targets[0], *strengths = &gl->targets[1];
@@ -745,8 +871,8 @@ static uint8_t resample_alpha(const uint8_t *src, size_t width, size_t height, f
   return (uint8_t)(fetch_rgba(src, width * 4, width, height, x, y) & 0xffu);
 }
 
-static void resample_scalefx(struct pocket_display_gl *gl, size_t dst_width, size_t dst_height,
-                             size_t scaled_width, size_t scaled_height) {
+static void resample_fixed_3x(struct pocket_display_gl *gl, size_t dst_width, size_t dst_height,
+                              size_t scaled_width, size_t scaled_height) {
   size_t src_stride = scaled_width * 4, dst_stride = dst_width * 4;
   for (size_t y = 0; y < dst_height; y++) {
     float v = (y + 0.5f) / dst_height;
@@ -801,16 +927,20 @@ static enum pocket_display_gl_result gpu_failure(struct pocket_display_gl *gl, b
 }
 
 struct pocket_display_gl *pocket_display_gl_create(enum pocket_display_gl_mode mode) {
-  if (mode != POCKET_DISPLAY_GL_OFF && mode != POCKET_DISPLAY_GL_XBRZ && mode != POCKET_DISPLAY_GL_SCALEFX)
+  if (mode != POCKET_DISPLAY_GL_OFF && mode != POCKET_DISPLAY_GL_XBRZ && mode != POCKET_DISPLAY_GL_SCALEFX &&
+      mode != POCKET_DISPLAY_GL_SHARP_BILINEAR && mode != POCKET_DISPLAY_GL_CAS && mode != POCKET_DISPLAY_GL_HQ3X)
     return NULL;
   struct pocket_display_gl *gl = calloc(1, sizeof *gl);
   if (!gl)
     return NULL;
   gl->mode = mode;
   enum pocket_display_shader_smoothing smoothing =
-      mode == POCKET_DISPLAY_GL_XBRZ   ? POCKET_DISPLAY_SHADER_SMOOTHING_XBRZ
-      : mode == POCKET_DISPLAY_GL_SCALEFX ? POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX
-                                         : POCKET_DISPLAY_SHADER_SMOOTHING_OFF;
+      mode == POCKET_DISPLAY_GL_XBRZ          ? POCKET_DISPLAY_SHADER_SMOOTHING_XBRZ
+      : mode == POCKET_DISPLAY_GL_SCALEFX     ? POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX
+      : mode == POCKET_DISPLAY_GL_SHARP_BILINEAR ? POCKET_DISPLAY_SHADER_SMOOTHING_SHARP_BILINEAR
+      : mode == POCKET_DISPLAY_GL_CAS         ? POCKET_DISPLAY_SHADER_SMOOTHING_CAS
+      : mode == POCKET_DISPLAY_GL_HQ3X        ? POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X
+                                              : POCKET_DISPLAY_SHADER_SMOOTHING_OFF;
   const struct pocket_display_shader_config_ex config = {POCKET_DISPLAY_SHADER_NONE, false, smoothing, false,
                                                           POCKET_DISPLAY_SHADER_GRID_MEDIUM};
   gl->cpu = pocket_display_shader_create_ex(config);
@@ -847,6 +977,10 @@ void pocket_display_gl_test_simulate_context_loss(struct pocket_display_gl *gl) 
 void pocket_display_gl_test_fail_next_window_creation(void) {
   test_fail_window_creation = true;
 }
+
+void pocket_display_gl_test_fail_next_draw(void) {
+  test_fail_draw = true;
+}
 #endif
 
 bool pocket_display_gl_gpu_ready(const struct pocket_display_gl *gl) {
@@ -873,8 +1007,7 @@ process_internal(struct pocket_display_gl *gl, const void *src, size_t src_width
       (src_height > 1 && src_stride > (SIZE_MAX - src_row) / (src_height - 1)))
     return POCKET_DISPLAY_GL_INVALID_ARGUMENT;
   size_t scaled_width = src_width, scaled_height = src_height;
-  if (gl->mode == POCKET_DISPLAY_GL_SCALEFX &&
-      !scaled_size(src_width, src_height, 3, &scaled_width, &scaled_height))
+  if (fixed_3x(gl->mode) && !scaled_size(src_width, src_height, 3, &scaled_width, &scaled_height))
     return POCKET_DISPLAY_GL_INVALID_ARGUMENT;
   if (gl->mode == POCKET_DISPLAY_GL_OFF || !gl->ready)
     return gpu_failure(gl, cpu_fallback, POCKET_DISPLAY_GL_GPU_UNAVAILABLE, src, src_width, src_height,
@@ -893,13 +1026,13 @@ process_internal(struct pocket_display_gl *gl, const void *src, size_t src_width
                        dst_width, dst_height, out);
   }
   gl->pixels = pixels;
-  if (gl->mode == POCKET_DISPLAY_GL_SCALEFX && (scaled_width != dst_width || scaled_height != dst_height)) {
+  if (fixed_3x(gl->mode) && (scaled_width != dst_width || scaled_height != dst_height)) {
     size_t scaled_stride, scaled_bytes;
     if (!frame_layout(scaled_width, scaled_height, &scaled_stride, &scaled_bytes))
       return POCKET_DISPLAY_GL_INVALID_ARGUMENT;
     uint8_t *scaled = grow(gl->scaled, &gl->scaled_capacity, scaled_bytes);
     if (!scaled) {
-      set_error(gl, "Could not allocate %zu ScaleFX readback bytes", scaled_bytes);
+      set_error(gl, "Could not allocate %zu fixed-3x readback bytes", scaled_bytes);
       return gpu_failure(gl, cpu_fallback, POCKET_DISPLAY_GL_NO_MEMORY, src, src_width, src_height, src_stride,
                          dst_width, dst_height, out);
     }
@@ -927,8 +1060,8 @@ process_internal(struct pocket_display_gl *gl, const void *src, size_t src_width
     return gpu_failure(gl, cpu_fallback, POCKET_DISPLAY_GL_GPU_UNAVAILABLE, src, src_width, src_height,
                        src_stride, dst_width, dst_height, out);
   }
-  if (gl->mode == POCKET_DISPLAY_GL_SCALEFX && (scaled_width != dst_width || scaled_height != dst_height))
-    resample_scalefx(gl, dst_width, dst_height, scaled_width, scaled_height);
+  if (fixed_3x(gl->mode) && (scaled_width != dst_width || scaled_height != dst_height))
+    resample_fixed_3x(gl, dst_width, dst_height, scaled_width, scaled_height);
   gl->error[0] = '\0';
   *out = (struct pocket_display_gl_frame){gl->pixels, dst_width, dst_height, dst_stride};
   return POCKET_DISPLAY_GL_OK_GPU;

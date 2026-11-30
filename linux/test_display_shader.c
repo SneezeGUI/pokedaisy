@@ -503,6 +503,158 @@ static size_t make_smoothing_fixture(uint8_t *src, uint32_t *palette) {
   return 49;
 }
 
+static double reference_clamp01(double x) {
+  return x < 0 ? 0 : x > 1 ? 1 : x;
+}
+
+static uint32_t reference_bilinear_rgba(const uint32_t *src, size_t sw, size_t sh, double u, double v) {
+  double px = u * sw - 0.5, py = v * sh - 0.5;
+  long bx = (long)floor(px), by = (long)floor(py);
+  double fx = px - bx, fy = py - by;
+  uint32_t p00 = reference_crt_fetch(src, sw, sh, bx, by);
+  uint32_t p10 = reference_crt_fetch(src, sw, sh, bx + 1, by);
+  uint32_t p01 = reference_crt_fetch(src, sw, sh, bx, by + 1);
+  uint32_t p11 = reference_crt_fetch(src, sw, sh, bx + 1, by + 1);
+  unsigned channels[4];
+  for (unsigned c = 0; c < 4; c++) {
+    unsigned shift = 24 - c * 8;
+    double a = ((p00 >> shift) & 0xff) / 255.0, b = ((p10 >> shift) & 0xff) / 255.0;
+    double d = ((p01 >> shift) & 0xff) / 255.0, e = ((p11 >> shift) & 0xff) / 255.0;
+    double top = a + (b - a) * fx, bottom = d + (e - d) * fx;
+    channels[c] = (unsigned)lrint(reference_clamp01(top + (bottom - top) * fy) * 255.0);
+  }
+  return rgba(channels[0], channels[1], channels[2], channels[3]);
+}
+
+static uint32_t reference_sharp_bilinear(const uint32_t *src, size_t sw, size_t sh, size_t dw, size_t dh,
+                                         size_t x, size_t y) {
+  size_t scale_x = dw / sw ? dw / sw : 1, scale_y = dh / sh ? dh / sh : 1;
+  double range_x = 0.5 - 0.5 / scale_x, range_y = 0.5 - 0.5 / scale_y;
+  double texel_x = (x + 0.5) / dw * sw, texel_y = (y + 0.5) / dh * sh;
+  double base_x = floor(texel_x), base_y = floor(texel_y);
+  double center_x = texel_x - base_x - 0.5, center_y = texel_y - base_y - 0.5;
+  double clamped_x = fmax(-range_x, fmin(range_x, center_x));
+  double clamped_y = fmax(-range_y, fmin(range_y, center_y));
+  double fx = (center_x - clamped_x) * scale_x + 0.5;
+  double fy = (center_y - clamped_y) * scale_y + 0.5;
+  return reference_bilinear_rgba(src, sw, sh, (base_x + fx) / sw, (base_y + fy) / sh);
+}
+
+static uint32_t reference_resample(const uint32_t *src, size_t sw, size_t sh, size_t dw, size_t dh, size_t x,
+                                   size_t y) {
+  double u = (x + 0.5) / dw, v = (y + 0.5) / dh;
+  uint32_t p = reference_bilinear_rgba(src, sw, sh, u, v);
+  uint32_t alpha = reference_crt_fetch(src, sw, sh, (long)floor(u * sw), (long)floor(v * sh)) & 0xff;
+  return (p & UINT32_C(0xffffff00)) | alpha;
+}
+
+static void reference_cas_load(uint32_t p, double *c) {
+  c[0] = (p >> 24) / 255.0;
+  c[1] = ((p >> 16) & 0xff) / 255.0;
+  c[2] = ((p >> 8) & 0xff) / 255.0;
+  for (unsigned i = 0; i < 3; i++)
+    c[i] *= c[i];
+}
+
+static uint32_t reference_cas_pixel(const uint32_t *scaled, size_t w, size_t h, size_t x, size_t y) {
+  double b[3], d[3], e[3], f[3], hh[3];
+  reference_cas_load(reference_crt_fetch(scaled, w, h, (long)x, (long)y - 1), b);
+  reference_cas_load(reference_crt_fetch(scaled, w, h, (long)x - 1, (long)y), d);
+  reference_cas_load(reference_crt_fetch(scaled, w, h, (long)x, (long)y), e);
+  reference_cas_load(reference_crt_fetch(scaled, w, h, (long)x + 1, (long)y), f);
+  reference_cas_load(reference_crt_fetch(scaled, w, h, (long)x, (long)y + 1), hh);
+  double mn = fmin(fmin(fmin(d[1], e[1]), f[1]), fmin(b[1], hh[1]));
+  double mx = fmax(fmax(fmax(d[1], e[1]), f[1]), fmax(b[1], hh[1]));
+  double weight = mx > 0 ? -sqrt(reference_clamp01(fmin(mn, 1.0 - mx) / mx)) / 8.0 : 0;
+  double rcp_weight = 1.0 / (1.0 + 4.0 * weight);
+  unsigned rgb[3];
+  for (unsigned c = 0; c < 3; c++) {
+    double value = (b[c] * weight + d[c] * weight + f[c] * weight + hh[c] * weight + e[c]) * rcp_weight;
+    rgb[c] = (unsigned)lrint(sqrt(reference_clamp01(value)) * 255.0);
+  }
+  return rgba(rgb[0], rgb[1], rgb[2], scaled[y * w + x] & 0xff);
+}
+
+static void test_new_smoothing_references(void) {
+  assert(POCKET_DISPLAY_SHADER_SMOOTHING_OFF == 0 && POCKET_DISPLAY_SHADER_SMOOTHING_SCALE2X == 1 &&
+         POCKET_DISPLAY_SHADER_SMOOTHING_XBR == 2 && POCKET_DISPLAY_SHADER_SMOOTHING_XBRZ == 3 &&
+         POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX == 4 && POCKET_DISPLAY_SHADER_SMOOTHING_SHARP_BILINEAR == 5 &&
+         POCKET_DISPLAY_SHADER_SMOOTHING_CAS == 6 && POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X == 7);
+  uint8_t src[49 * 4];
+  uint32_t palette[5], colors[49];
+  make_smoothing_fixture(src, palette);
+  for (size_t i = 0; i < 49; i++)
+    colors[i] = rgba(src[i * 4], src[i * 4 + 1], src[i * 4 + 2], src[i * 4 + 3]);
+
+  struct pocket_display_shader *sharp = shader_ex(POCKET_DISPLAY_SHADER_NONE, false,
+                                                  POCKET_DISPLAY_SHADER_SMOOTHING_SHARP_BILINEAR, false,
+                                                  POCKET_DISPLAY_SHADER_GRID_MEDIUM);
+  struct pocket_display_shader_frame f = render(sharp, src, 7, 7, 7 * 4, 17, 13);
+  for (size_t y = 0; y < f.height; y++)
+    for (size_t x = 0; x < f.width; x++) {
+      uint32_t actual = at(&f, x, y), expected = reference_sharp_bilinear(colors, 7, 7, 17, 13, x, y);
+      for (unsigned shift = 0; shift <= 24; shift += 8)
+        assert(channel_delta(actual, expected, shift) <= 2);
+    }
+  uint8_t edge[8];
+  put(edge, 8, 0, 0, rgba(10, 20, 30, 40));
+  put(edge, 8, 1, 0, rgba(200, 210, 220, 230));
+  f = render(sharp, edge, 2, 1, 8, 6, 3);
+  for (size_t y = 0; y < f.height; y++)
+    for (size_t x = 0; x < f.width; x++)
+      assert(at(&f, x, y) == (x < 3 ? rgba(10, 20, 30, 40) : rgba(200, 210, 220, 230)));
+  pocket_display_shader_destroy(sharp);
+
+  const size_t cas_w = 11, cas_h = 9;
+  uint32_t *scaled = malloc(cas_w * cas_h * sizeof *scaled);
+  assert(scaled);
+  for (size_t y = 0; y < cas_h; y++)
+    for (size_t x = 0; x < cas_w; x++)
+      scaled[y * cas_w + x] = reference_resample(colors, 7, 7, cas_w, cas_h, x, y);
+  struct pocket_display_shader *cas = shader_ex(POCKET_DISPLAY_SHADER_NONE, false,
+                                                POCKET_DISPLAY_SHADER_SMOOTHING_CAS, false,
+                                                POCKET_DISPLAY_SHADER_GRID_MEDIUM);
+  f = render(cas, src, 7, 7, 7 * 4, cas_w, cas_h);
+  for (size_t y = 0; y < cas_h; y++)
+    for (size_t x = 0; x < cas_w; x++) {
+      uint32_t actual = at(&f, x, y), expected = reference_cas_pixel(scaled, cas_w, cas_h, x, y);
+      for (unsigned shift = 0; shift <= 24; shift += 8)
+        assert(channel_delta(actual, expected, shift) <= 2);
+    }
+  free(scaled);
+  put(edge, 8, 0, 0, rgba(0, 0, 0, 173));
+  put(edge, 8, 1, 0, rgba(255, 255, 255, 173));
+  f = render(cas, edge, 2, 1, 8, 8, 1);
+  bool interpolated = false;
+  for (size_t x = 0; x < f.width; x++) {
+    unsigned red = at(&f, x, 0) >> 24;
+    interpolated |= red > 0 && red < 255;
+    assert((at(&f, x, 0) & 0xff) == 173);
+  }
+  assert(interpolated);
+  pocket_display_shader_destroy(cas);
+
+  struct pocket_display_shader *hq = shader_ex(POCKET_DISPLAY_SHADER_NONE, false,
+                                               POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X, false,
+                                               POCKET_DISPLAY_SHADER_GRID_MEDIUM);
+  f = render(hq, src, 7, 7, 7 * 4, 21, 21);
+  /* Generated by unmodified hq3x_32_rb from grom358/hqx a1c7d415 on this synthetic fixture. */
+  assert(frame_hash(&f) == UINT64_C(0x4835529424d23819));
+  assert(at(&f, 0, 0) == rgba(20, 30, 40, 173));
+  assert(at(&f, 9, 0) == rgba(177, 187, 175, 173));
+  assert(at(&f, 9, 9) == rgba(25, 55, 130, 173));
+  assert(at(&f, 12, 12) == rgba(20, 30, 40, 173));
+  assert(at(&f, 20, 20) == rgba(20, 180, 80, 173));
+  put(edge, 8, 0, 0, rgba(0, 0, 0, 40));
+  put(edge, 8, 1, 0, rgba(255, 255, 255, 230));
+  f = render(hq, edge, 2, 1, 8, 6, 3);
+  for (size_t y = 0; y < f.height; y++)
+    for (size_t x = 0; x < f.width; x++)
+      assert((at(&f, x, y) & 0xff) == (x < 3 ? 40u : 230u));
+  pocket_display_shader_destroy(hq);
+  puts("PASS SHARP_BILINEAR/CAS independent pixel references, integer geometry, and upstream HQ3X golden");
+}
+
 static void test_smoothing_goldens(void) {
   uint8_t src[49 * 4];
   uint32_t palette[5];
@@ -613,7 +765,7 @@ static void test_smoothing_callback(void) {
   pocket_display_shader_set_smoothing_callback(NULL, smoothing_callback, NULL);
 
   for (unsigned smoothing = POCKET_DISPLAY_SHADER_SMOOTHING_SCALE2X;
-       smoothing <= POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX; smoothing++) {
+       smoothing <= POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X; smoothing++) {
     const struct pocket_display_shader_config_ex config = {
         POCKET_DISPLAY_SHADER_LCD_PAPER, true, (enum pocket_display_shader_smoothing)smoothing, true,
         POCKET_DISPLAY_SHADER_GRID_STRONG};
@@ -630,13 +782,15 @@ static void test_smoothing_callback(void) {
         render(expected_shader, src, 7, 7, 7 * 4, 11, 9);
     pocket_display_shader_set_smoothing_callback(actual_shader, smoothing_callback, &mock);
     struct pocket_display_shader_frame actual = render(actual_shader, src, 7, 7, 7 * 4, 11, 9);
-    bool accelerated = smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_XBRZ ||
-                       smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX;
+    bool accelerated = smoothing != POCKET_DISPLAY_SHADER_SMOOTHING_SCALE2X &&
+                       smoothing != POCKET_DISPLAY_SHADER_SMOOTHING_XBR;
     assert(mock.calls == (accelerated ? 1u : 0u));
     assert_same_frame(actual, expected);
     if (accelerated) {
-      size_t expected_w = smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX ? 21 : 11;
-      size_t expected_h = smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX ? 21 : 9;
+      bool fixed3x = smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX ||
+                     smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X;
+      size_t expected_w = fixed3x ? 21 : 11;
+      size_t expected_h = fixed3x ? 21 : 9;
       assert(mock.smoothing == (enum pocket_display_shader_smoothing)smoothing);
       assert(mock.sw == 7 && mock.sh == 7 && mock.dw == expected_w && mock.dh == expected_h);
       assert(mock.input_hash == colored_hash);
@@ -716,6 +870,56 @@ static void test_extended_composition(void) {
   puts("PASS GBA->smoothing staged equality, single color, Scale2x alias, full composition golden");
 }
 
+static void test_new_smoothing_stride_and_composition(void) {
+  uint8_t tight[49 * 4], padded[7 * 40], original[7 * 40];
+  uint32_t palette[5];
+  make_smoothing_fixture(tight, palette);
+  memset(padded, 0xcd, sizeof padded);
+  for (size_t y = 0; y < 7; y++)
+    memcpy(padded + y * 40, tight + y * 28, 28);
+  memcpy(original, padded, sizeof padded);
+  const enum pocket_display_shader_smoothing modes[] = {POCKET_DISPLAY_SHADER_SMOOTHING_SHARP_BILINEAR,
+                                                        POCKET_DISPLAY_SHADER_SMOOTHING_CAS,
+                                                        POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X};
+  struct pocket_display_shader *color = shader(POCKET_DISPLAY_SHADER_GBA_COLOR);
+  struct pocket_display_shader_frame colored = render(color, tight, 7, 7, 28, 7, 7);
+  for (size_t i = 0; i < sizeof modes / sizeof *modes; i++) {
+    struct pocket_display_shader *padded_shader = shader_ex(POCKET_DISPLAY_SHADER_NONE, false, modes[i], false,
+                                                            POCKET_DISPLAY_SHADER_GRID_MEDIUM);
+    struct pocket_display_shader *tight_shader = shader_ex(POCKET_DISPLAY_SHADER_NONE, false, modes[i], false,
+                                                           POCKET_DISPLAY_SHADER_GRID_MEDIUM);
+    struct pocket_display_shader_frame f = render(padded_shader, padded, 7, 7, 40, 17, 13);
+    size_t bytes = f.height * f.stride;
+    uint8_t *copy = malloc(bytes);
+    assert(copy);
+    memcpy(copy, f.pixels, bytes);
+    struct pocket_display_shader_frame first = {copy, f.width, f.height, f.stride};
+    f = render(padded_shader, padded, 7, 7, 40, 17, 13);
+    assert_same_frame(f, first);
+    f = render(tight_shader, tight, 7, 7, 28, 17, 13);
+    assert_same_frame(f, first);
+    assert(!memcmp(padded, original, sizeof padded));
+    free(copy);
+    pocket_display_shader_destroy(tight_shader);
+    pocket_display_shader_destroy(padded_shader);
+
+    struct pocket_display_shader *smooth = shader_ex(POCKET_DISPLAY_SHADER_NONE, false, modes[i], false,
+                                                     POCKET_DISPLAY_SHADER_GRID_MEDIUM);
+    struct pocket_display_shader *combined = shader_ex(POCKET_DISPLAY_SHADER_NONE, true, modes[i], false,
+                                                       POCKET_DISPLAY_SHADER_GRID_MEDIUM);
+    struct pocket_display_shader_frame expected = render(smooth, colored.pixels, 7, 7, colored.stride, 17, 13);
+    struct pocket_display_shader_frame actual = render(combined, tight, 7, 7, 28, 17, 13);
+    assert_same_frame(actual, expected);
+    for (size_t y = 0; y < actual.height; y++)
+      for (size_t x = 0; x < actual.width; x++)
+        assert((at(&actual, x, y) & 0xff) == 173);
+    pocket_display_shader_destroy(combined);
+    pocket_display_shader_destroy(smooth);
+  }
+  pocket_display_shader_destroy(color);
+  puts("PASS new smoothers: padded/tight stride equality, determinism, read-only input, and GBA composition");
+}
+
 static void test_extended_sizes_and_guards(void) {
   uint8_t src[32], original[32];
   memset(src, 0xcd, sizeof src);
@@ -726,7 +930,7 @@ static void test_extended_sizes_and_guards(void) {
   memcpy(original, src, sizeof src);
   const size_t sizes[][2] = {{1, 1}, {6, 4}, {7, 5}, {11, 8}};
   for (unsigned smoothing = POCKET_DISPLAY_SHADER_SMOOTHING_SCALE2X;
-       smoothing <= POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX; smoothing++) {
+       smoothing <= POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X; smoothing++) {
     struct pocket_display_shader *s = shader_ex(POCKET_DISPLAY_SHADER_NONE, false,
                                                 (enum pocket_display_shader_smoothing)smoothing, false,
                                                 POCKET_DISPLAY_SHADER_GRID_MEDIUM);
@@ -748,7 +952,7 @@ static void test_extended_sizes_and_guards(void) {
       POCKET_DISPLAY_SHADER_SCANLINES, POCKET_DISPLAY_SHADER_CRT};
   for (size_t filter = 0; filter < sizeof filters / sizeof *filters; filter++)
     for (unsigned smoothing = POCKET_DISPLAY_SHADER_SMOOTHING_OFF;
-         smoothing <= POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX; smoothing++)
+         smoothing <= POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X; smoothing++)
       for (unsigned unlit = 0; unlit <= 1; unlit++) {
         struct pocket_display_shader *s = shader_ex(filters[filter], false,
                                                     (enum pocket_display_shader_smoothing)smoothing, unlit != 0,
@@ -765,8 +969,9 @@ static void test_extended_sizes_and_guards(void) {
 
   uint8_t tiny[4] = {1, 2, 3, 4};
   const enum pocket_display_shader_smoothing oversized[] = {POCKET_DISPLAY_SHADER_SMOOTHING_SCALE2X,
-                                                            POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX};
-  for (size_t i = 0; i < 2; i++) {
+                                                            POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX,
+                                                            POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X};
+  for (size_t i = 0; i < sizeof oversized / sizeof *oversized; i++) {
     struct pocket_display_shader *s = shader_ex(POCKET_DISPLAY_SHADER_NONE, false, oversized[i], false,
                                                 POCKET_DISPLAY_SHADER_GRID_MEDIUM);
     struct pocket_display_shader_frame f;
@@ -776,7 +981,7 @@ static void test_extended_sizes_and_guards(void) {
     assert(!f.pixels && !f.width && !f.height && !f.stride);
     pocket_display_shader_destroy(s);
   }
-  puts("PASS every smoother at 1x/integer/fractional sizes, 50 compositions, guards, and intermediate overflow");
+  puts("PASS every smoother at 1x/integer/fractional sizes, 80 compositions, guards, and intermediate overflow");
 }
 
 static void benchmark(void) {
@@ -866,11 +1071,13 @@ int main(int argc, char **argv) {
   test_grid_strengths();
   test_unlit_pixels();
   test_lcd_paper_pixels();
+  test_new_smoothing_references();
   test_smoothing_goldens();
   test_smoothing_callback();
   test_extended_composition();
+  test_new_smoothing_stride_and_composition();
   test_extended_sizes_and_guards();
-  puts("PASS all 15 display-shader test groups");
+  puts("PASS all 17 display-shader test groups");
   if (argc == 2)
     benchmark();
   return 0;

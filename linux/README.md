@@ -99,14 +99,17 @@ word-pair validation is not a universal DS compatibility claim either.
 ### Graphics, output and pacing
 
 FILTER (NONE / LCD / LCD PAPER / SCANLINES / CRT), GRID (MEDIUM / SOFT / STRONG), SMOOTHING (OFF / SCALE2X / XBR /
-XBRZ / SCALEFX), GBA COLORS and UNLIT are independent persisted settings. Their CPU order is GBA COLORS -> SMOOTHING
--> UNLIT -> FILTER. The old combined GBA COLOR and EDGE SMOOTH settings migrate to the corresponding independent
-passes. Plain legacy LCD retains its output-space path; other active combinations use bounded source multiples (up
-to 3x), not an unbounded full-window CPU chain. Filters and thumbnails read the host's callback-owned frame copy,
-never SDL's write-only texture storage, and SDL performs final scaling. Heavy CPU effect stacks are not guaranteed
-to sustain 60 FPS. Smoothing is CPU by default and Scale2x/xBR always use it. POCKET_SMOOTHING_GPU=1 is an opt-in
-diagnostic only for XBRZ/ScaleFX, with the complete CPU smoothing pipeline as fallback when OpenGL is unavailable or
-fails; it is not a performance claim.
+XBRZ / SCALEFX / SHARP-BIL. / CAS / HQ3X), GBA COLORS and UNLIT are independent persisted settings. Their CPU order
+is GBA COLORS -> SMOOTHING -> UNLIT -> FILTER. The old combined GBA COLOR and EDGE SMOOTH settings migrate to the
+corresponding independent passes. Plain legacy LCD retains its output-space path; other active combinations use
+bounded source multiples (up to 3x), not an unbounded full-window CPU chain. SHARP-BIL. combines an integer nearest
+prescale with fractional bilinear interpolation; CAS is AMD FidelityFX Contrast Adaptive Sharpening, not FSR or AI;
+HQ3X uses the HQx neighbourhood-pattern/LUT interpolation at a fixed 3x. Filters and thumbnails
+read the host's callback-owned frame copy, never SDL's write-only texture storage, and SDL performs final scaling.
+Heavy CPU effect stacks are not guaranteed to sustain 60 FPS. Smoothing is CPU by default and Scale2x/xBR always use
+it. POCKET_SMOOTHING_GPU=1 is an opt-in diagnostic for XBRZ, ScaleFX, sharp-bilinear, CAS and HQ3X, with the complete
+CPU smoothing pipeline as fallback when OpenGL is unavailable or fails; it is not a performance claim. FSR and AI
+smoothing remain later experiments and are not included.
 
 ASPECT PLACEMENT offers FIT (aspect-preserving), ORIGINAL (centered 1:1, possibly cropped), INTEGER (largest whole
 scale, with FIT fallback when too large) and STRETCH. FINAL SCALE independently selects NEAREST or LINEAR. GAME
@@ -244,18 +247,22 @@ pixels, save tools, cheat storage/UI/text and graphics policy; `package-smoke` a
 packages and launcher.
 
 The six additions since the 22-entry inventory are the real/fallback pairs `linux-display-gl-test`,
-`linux-display-gl-integration-test` and `linux-display-gpu-host`. The real forms return 77 when video or an OpenGL
-context is unavailable, so CTest marks them skipped; the forced-fallback forms must pass and require byte-exact CPU
-output. The two standalone pairs run without staged cores; the host pair uses them.
+`linux-display-gl-integration-test` and `linux-display-gpu-host`. The standalone GL pair covers XBRZ, ScaleFX,
+sharp-bilinear, CAS and HQ3X on generated patterns; the callback-integration and core-backed GPU pairs enumerate all
+five accelerated algorithms, while the graphics-menu entry adds the three new CPU-default/fallback paths. The real forms return 77
+when video or an OpenGL context is unavailable, so CTest marks them skipped; the forced-fallback forms must pass and
+require byte-exact CPU output. The two standalone pairs run without staged cores; the host pair uses them.
 
 The final eight entries run the real binary with the staged cores on original GB / GBA / DS diagnostic
 programs (`make_diagnostic.py` and `dsperate/make_diagnostic.py`): synthetic controller/state, Gen 3 editor/trade,
-display-pixel, cheat-menu and graphics-menu flows. `diagnostic-roms` and `diagnostic-nds` set up their fixtures. The
-GB diagnostic writes a battery-save marker, which has to reach DATA/saves and be backed up on the next run. The GBA
-and DS diagnostics fill their screens red and green. The host test launches DS from the game list, saves a state and
-checks that L2 opens the Companion. Unsupported ROM extensions are refused. The diagnostics contain no commercial
-ROM or game data. The companion, HUD, quick menu and EXPAND belong to the cores and have their own tests
-(`libretro/test/`, `libretro/armgba/README.md`).
+display-pixel, cheat-menu and graphics-menu flows. The graphics-menu flow also checks every appended smoothing value,
+its persistence and menu cycling, generated-stripe pixels, CPU-default behavior and forced-fallback identity.
+`diagnostic-roms` and `diagnostic-nds` set up their fixtures. The GB diagnostic writes a battery-save marker, which
+has to reach DATA/saves and be backed up on the next run. The GBA diagnostic draws one-pixel stripes and the DS
+diagnostic fills its screen. The host test launches DS from the game list, saves a state and checks that L2 opens the
+Companion. Unsupported ROM extensions are refused. The diagnostics contain no commercial ROM or game data. The
+companion, HUD, quick menu and EXPAND belong to the cores and have their own tests (`libretro/test/`,
+`libretro/armgba/README.md`).
 
 To rerun only the eight core-backed integration entries (plus the two diagnostic fixtures they require):
 
@@ -266,7 +273,50 @@ ctest --test-dir build/host --output-on-failure \
 
 The workflow builds and tests x86_64 (Ubuntu 22.04, so the package needs glibc 2.35 at most) and AArch64 (the host
 under QEMU), builds all three cores for each, and uploads the packages with the cores, license notices and source
-revisions. No private ROM, save, capture or extracted artwork is included in commits or install artifacts.
+revisions. Native real-GL tests use Mesa's software renderer; this is correctness coverage, not a physical-GPU
+performance result. No private ROM, save, capture or extracted artwork is included in commits or install artifacts.
+
+### Added smoothing sources and notices
+
+- **SHARP-BIL.** adapts Themaister's public-domain sharp-bilinear shader. The CPU reference is
+  [`libretro/common-shaders` 9c0d839a, `interpolation/shaders/sharp-bilinear.cg`](https://github.com/libretro/common-shaders/blob/9c0d839a19651dffc9898da7673574a20fb39415/interpolation/shaders/sharp-bilinear.cg);
+  the GLSL adaptation follows [`libretro/glsl-shaders` a3506986, `interpolation/shaders/sharp-bilinear.glsl`](https://github.com/libretro/glsl-shaders/blob/a35069864b4bf30f8c8e740d57206543fb7e745e/interpolation/shaders/sharp-bilinear.glsl),
+  with automatic integer prescale and fractional blending only at source-texel boundaries.
+- **CAS** adapts AMD FidelityFX CAS 1.20190610's non-packed `CasFilter` algorithm from
+  [`GPUOpen-Effects/FidelityFX-CAS`, `ffx-cas/ffx_cas.h`](https://github.com/GPUOpen-Effects/FidelityFX-CAS/blob/9fabcc9a2c45f958aff55ddfda337e74ef894b7f/ffx-cas/ffx_cas.h).
+  The CPU reference bilinearly scales before its sharpen-only path and follows AMD's gamma-2.0 UNORM conversion.
+  The GLSL port follows the corresponding [`CasFilter` at c7cfb610](https://github.com/GPUOpen-Effects/FidelityFX-CAS/blob/c7cfb610/ffx-cas/ffx_cas.h).
+  Both paths use default sharpness and green-channel contrast weights; this is not FSR.
+  Copyright (c) 2017-2019 Advanced Micro Devices, Inc. The MIT notice is reproduced below, in
+  `display_gl_shaders.c`, and in `third_party/licenses/AMD-FidelityFX-CAS-MIT.txt`.
+- **HQ3X** uses Maxim Stepin, Cameron Zemek, Francois Gannaz and Jules Blok's LGPL-2.1-or-later HQx
+  neighbourhood-pattern algorithm. The CPU operation/cross tables are mechanically encoded from
+  [`grom358/hqx` a1c7d415, `src/hq3x.c`, `src/common.h` and `src/init.c`](https://github.com/grom358/hqx/tree/a1c7d415f4bb7b947c4c2e47faf220b0148f4bac/src).
+  Jules Blok's GLSL adaptation supplies the GL passes and 256x144 lookup table, following
+  [`libretro/glsl-shaders` a3506986, `hqx/shader-files`](https://github.com/libretro/glsl-shaders/tree/a35069864b4bf30f8c8e740d57206543fb7e745e/hqx/shader-files)
+  and [`hqx/resources/hq3x.png`](https://github.com/libretro/glsl-shaders/blob/a35069864b4bf30f8c8e740d57206543fb7e745e/hqx/resources/hq3x.png).
+  The upstream PNG's SHA-256 is `d83f491caf19255426749e1b7b91be3fe4910bada78c541523835602085d948d`. Under LGPL 2.1
+  section 3, PokeDaisy explicitly elects GPL version 3 for the derived work, not a GPL-2.0-only combination; no
+  GPL-2.0-only Gambatte code is included or linked. `third_party/hqx` contains the full unmodified CPU/GLSL sources,
+  original LUT and a generator that verifies every index and weight tuple. Packages include those files under
+  `licenses/hqx`, plus `licenses/hqx-LGPL-2.1.txt`, `licenses/AMD-FidelityFX-CAS-MIT.txt` and
+  `licenses/libretro-shaders.txt`.
+
+CAS MIT license:
+
+> Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+> documentation files (the "Software"), to deal in the Software without restriction, including without limitation
+> the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and
+> to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all copies or substantial portions of
+> the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+> THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+> TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
 
 GPL-3.0, preserving Lidor Itzhari's attribution. Existing dependency/font notices
 are in NOTICE and the packaged licenses (mGBA, and armGBA and zlib for the GBA core). DS builds additionally use DSperate.

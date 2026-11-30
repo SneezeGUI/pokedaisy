@@ -22,12 +22,14 @@ jobs:
     # 22.04: the package's binaries need glibc 2.35 at most (SteamOS, older desktops).
     runs-on: ubuntu-22.04
     timeout-minutes: 20
+    env:
+      LIBGL_ALWAYS_SOFTWARE: '1'
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ inputs.ref }}
       - run: git submodule update --init third_party/mgba third_party/armgba third_party/zlib
-      - run: sudo apt-get update && sudo apt-get install -y cmake libsdl2-dev
+      - run: sudo apt-get update && sudo apt-get install -y cmake libsdl2-dev libegl-mesa0 libgl1-mesa-dri
       - name: Shared host capability and legacy previews
         run: make -C 3ds test-host-display test-configs-gen test-tr preview test-scroll
       - name: Build native host and tests

@@ -102,7 +102,7 @@ def compare(actual, expected):
 
 with tempfile.TemporaryDirectory(prefix='pd-display-gpu-host-') as temporary:
     root = Path(temporary)
-    for smoothing, name in ((3, 'xBRZ'), (4, 'ScaleFX')):
+    for smoothing, name in ((3, 'xBRZ'), (4, 'ScaleFX'), (5, 'sharp-bilinear'), (6, 'CAS'), (7, 'HQ3X')):
         cpu, cpu_log = run(root / f'{name}-cpu', smoothing)
         assert 'GPU smoothing' not in cpu_log, cpu_log[-3000:]
         if mode == 'force-no-gl':
@@ -126,7 +126,8 @@ with tempfile.TemporaryDirectory(prefix='pd-display-gpu-host-') as temporary:
             if smoothing == 4:
                 assert difference[:2] == (0, 0), (name, difference)
             else:
-                assert difference[1] <= 8, (name, difference)
+                tolerance = {3: 1, 5: 1, 6: 2, 7: 1}[smoothing]
+                assert difference[1] <= tolerance, (name, difference)
             print(f'PASS actual-host {name} real offscreen GPU chain; differing_bytes={difference[0]} '
                   f'max_rgb_delta={difference[1]} hash={difference[2]}')
 print('PASS actual-host GPU opt-in diagnostics' if mode == 'real' else 'PASS actual-host forced-fallback diagnostics')

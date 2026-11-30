@@ -319,7 +319,7 @@ in this order: GBA color correction, smoothing, unlit-screen effect, then the se
 | --- | --- |
 | `FILTER` | `NONE` (default), `LCD`, `LCD PAPER`, `SCANLINES` or `CRT`. |
 | `GRID` | `MEDIUM` (default), `SOFT` or `STRONG`; controls the LCD/LCD Paper grid strength. |
-| `SMOOTHING` | `OFF` (default), `SCALE2X`, `XBR`, `XBRZ` or `SCALEFX`; reshapes pixel-art edges before the later passes. |
+| `SMOOTHING` | `OFF` (default), `SCALE2X`, `XBR`, `XBRZ`, `SCALEFX`, `SHARP-BIL.`, `CAS` or `HQ3X`; reshapes or sharpens pixel-art edges before the later passes. |
 | `GBA COLORS` | `OFF` (default) or `ON`; applies the GBA color transform independently of the filter. |
 | `UNLIT` | `OFF` (default) or `ON`; simulates an unlit GBA screen and can be combined with the other passes. |
 | `ASPECT PLACEMENT` | `FIT` (default) preserves aspect at any scale; `ORIGINAL` centers the source at 1:1 and can crop it; `INTEGER` uses the largest whole scale that fits, falling back to `FIT` when the source is larger than the output; `STRETCH` fills the output without preserving aspect. |
@@ -327,14 +327,20 @@ in this order: GBA color correction, smoothing, unlit-screen effect, then the se
 | `GAME OVERLAY` | `OFF` (default), the procedural `DAISY` border or the plain dark `BEZEL`, drawn around the placed game without covering it. |
 | `FPS / CPU` | `OFF` (default) or `ON`; the overlay is half its former size and shows emulated (`EMU`) and presented (`OUT`) FPS plus average active CPU work in milliseconds over a tumbling two-second window. Active work excludes timer sleeps and `SDL_RenderPresent`/vsync waits; it is not a whole-system CPU percentage. The separate `POCKET_PERF=1` diagnostic logger reports every five seconds. |
 
+`SHARP-BIL.` is sharp-bilinear: a nearest-neighbour integer prescale followed by bilinear interpolation of the
+remaining fractional scale. `CAS` is AMD FidelityFX Contrast Adaptive Sharpening; it adjusts local contrast and is
+not FSR or an AI upscaler. `HQ3X` applies the HQx 3x neighbourhood-pattern and lookup-table
+interpolation. Sharp-bilinear and CAS use bounded host intermediates up to 3x; HQ3X always renders its algorithm at
+3x before the normal final scale.
+
 These effects use bounded CPU intermediate buffers rather than a full-window chain for every pass. Heavy smoothing,
 lighting and filter combinations are still **not guaranteed to sustain 60 FPS**; use the `FPS / CPU` readout to check
 both emulation and presentation on your device.
 
 All smoothing runs on the CPU by default, and `SCALE2X` and `XBR` always use it. `POCKET_SMOOTHING_GPU=1` is only an
-opt-in diagnostic for `XBRZ` and `SCALEFX`, not a new graphics setting or a performance promise. If OpenGL is
-unavailable or fails, the complete CPU smoothing pipeline runs instead. The later unlit-screen and filter passes stay
-in the same order either way.
+opt-in diagnostic for `XBRZ`, `SCALEFX`, `SHARP-BIL.`, `CAS` and `HQ3X`, not a new graphics setting or a performance
+promise. If OpenGL is unavailable or fails, the complete CPU smoothing pipeline runs instead. The later unlit-screen
+and filter passes stay in the same order either way. FSR and AI smoothing are not included.
 
 `WINDOW` chooses `WINDOWED` or `FULLSCREEN`. `OUTPUT` chooses `1280 x 720 @ 60 Hz`, `1920 x 1080 @ 60 Hz` (the
 default), `2560 x 1440 @ 60 Hz` or `3840 x 2160 @ 60 Hz`. In a window it sets the window size; fullscreen asks SDL
@@ -484,7 +490,7 @@ The program reads a few settings from the environment:
 - `POCKET_ROM_DIRS` adds folders to the game list, separated by colons.
 - `POCKET_REWIND_MB` sets how much memory rewind may use (32 to start with).
 - `POCKET_CORE_DIR` loads the cores from another folder.
-- `POCKET_SMOOTHING_GPU=1` opts into the diagnostic OpenGL XBRZ/ScaleFX smoother. CPU is the default and complete fallback; Scale2x and xBR always use CPU.
+- `POCKET_SMOOTHING_GPU=1` opts into the diagnostic OpenGL XBRZ, ScaleFX, sharp-bilinear, CAS and HQ3X smoothers. CPU is the default and complete fallback; Scale2x and xBR always use CPU.
 
 To build it yourself, follow `linux/README.md` in the source repository.
 

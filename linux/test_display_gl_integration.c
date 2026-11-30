@@ -41,11 +41,37 @@ static bool gpu_smooth(void *context, enum pocket_display_shader_smoothing smoot
 }
 
 static enum pocket_display_gl_mode gl_mode(enum pocket_display_shader_smoothing smoothing) {
-  return smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_XBRZ ? POCKET_DISPLAY_GL_XBRZ : POCKET_DISPLAY_GL_SCALEFX;
+  switch (smoothing) {
+  case POCKET_DISPLAY_SHADER_SMOOTHING_XBRZ:
+    return POCKET_DISPLAY_GL_XBRZ;
+  case POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX:
+    return POCKET_DISPLAY_GL_SCALEFX;
+  case POCKET_DISPLAY_SHADER_SMOOTHING_SHARP_BILINEAR:
+    return POCKET_DISPLAY_GL_SHARP_BILINEAR;
+  case POCKET_DISPLAY_SHADER_SMOOTHING_CAS:
+    return POCKET_DISPLAY_GL_CAS;
+  case POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X:
+    return POCKET_DISPLAY_GL_HQ3X;
+  default:
+    return POCKET_DISPLAY_GL_OFF;
+  }
 }
 
 static const char *mode_name(enum pocket_display_shader_smoothing smoothing) {
-  return smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_XBRZ ? "xBRZ" : "ScaleFX";
+  switch (smoothing) {
+  case POCKET_DISPLAY_SHADER_SMOOTHING_XBRZ:
+    return "xBRZ";
+  case POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX:
+    return "ScaleFX";
+  case POCKET_DISPLAY_SHADER_SMOOTHING_SHARP_BILINEAR:
+    return "sharp-bilinear";
+  case POCKET_DISPLAY_SHADER_SMOOTHING_CAS:
+    return "CAS";
+  case POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X:
+    return "HQ3X";
+  default:
+    return "OFF";
+  }
 }
 
 static uint64_t frame_hash(const struct pocket_display_shader_frame *frame) {
@@ -114,11 +140,13 @@ static void run_case(enum pocket_display_shader_smoothing smoothing,
          "hash=%016llx\n",
          mode_name(smoothing), config.mode, config.gba_colors, config.unlit_screen, difference.pixels,
          difference.max_rgb, difference.max_alpha, (unsigned long long)frame_hash(&actual));
-  CHECK(difference.max_alpha == 0);
   if (!expect_gpu || smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX)
     CHECK(difference.pixels == 0);
-  else
-    CHECK(difference.max_rgb <= 8);
+  else {
+    unsigned tolerance = smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_CAS ? 2 : 1;
+    CHECK(difference.max_rgb <= tolerance);
+    CHECK(difference.max_alpha <= (smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_SHARP_BILINEAR ? 1u : 0u));
+  }
   pocket_display_gl_destroy(gl);
   CHECK(SDL_GL_GetCurrentWindow() == prior_window && SDL_GL_GetCurrentContext() == prior_context);
   pocket_display_shader_destroy(integrated);
@@ -183,7 +211,7 @@ int main(int argc, char **argv) {
       {POCKET_DISPLAY_SHADER_CRT, false, POCKET_DISPLAY_SHADER_SMOOTHING_OFF, false,
        POCKET_DISPLAY_SHADER_GRID_MEDIUM}};
   for (enum pocket_display_shader_smoothing smoothing = POCKET_DISPLAY_SHADER_SMOOTHING_XBRZ;
-       smoothing <= POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX; smoothing++) {
+       smoothing <= POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X; smoothing++) {
     if (!force_no_gl) {
       struct pocket_display_gl *diagnostic = pocket_display_gl_create(gl_mode(smoothing));
       CHECK(diagnostic && pocket_display_gl_gpu_ready(diagnostic));

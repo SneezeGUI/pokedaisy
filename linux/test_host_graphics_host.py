@@ -21,6 +21,9 @@ def check_overlay_source_policy():
     assert '#include "host_overlay.h"' in SOURCE
     assert SOURCE.count('game_overlay=') >= 2
     assert 'gameOverlayNames[] = {"OFF", "DAISY", "BEZEL"}' in SOURCE
+    assert '"SHARP-BIL.", "CAS", "HQ3X"' in SOURCE
+    assert SOURCE.count('POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X + 1') == 3
+    assert 'v <= POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X' in SOURCE
     assert '"GAME OVERLAY  %s"' in SOURCE and '"GAME OVERLAY"' in SOURCE
     assert 'static SDL_Texture *overlayTexture;' in SOURCE
     assert 'static SDL_Texture *performanceTexture;' in SOURCE
@@ -65,6 +68,7 @@ base.pop('POCKET_KEYS', None)
 base.pop('POCKET_RESUME', None)
 base.pop('POCKET_RESIZE', None)
 base.pop('POCKET_FULLSCREEN', None)
+base.pop('POCKET_SMOOTHING_GPU', None)
 
 
 def run(data, script=None, frames=30, window=None, shot=None, resize=None, extra=None):
@@ -268,6 +272,51 @@ with tempfile.TemporaryDirectory(prefix='pd-host-graphics-host-') as temporary:
     for key, value in expected.items():
         assert settings(data).get(key) == value, key
 
+    # Each appended value loads and saves unchanged, renders the generated stripe pattern on the CPU by default,
+    # falls back byte-for-byte when GL is requested but unavailable, and advances/wraps through the real host row.
+    for smoothing, label, intermediate in ((5, 'SHARP-BIL.', '480x320'), (6, 'CAS', '480x320'),
+                                           (7, 'HQ3X', '720x480')):
+        smoothed = data_dir(f'smoothing-{smoothing}', f'smoothing={smoothing}\nauto_resume=0\n')
+        cpu_shot = smoothed / 'cpu.png'
+        cpu_log = run(smoothed, frames=12, shot=cpu_shot)
+        assert settings(smoothed).get('smoothing') == str(smoothing), settings(smoothed)
+        assert f'Display filter: OFF + {label} {intermediate} (source 240x160)' in cpu_log, cpu_log[-4000:]
+        assert 'GPU smoothing' not in cpu_log and 'Display filter unavailable' not in cpu_log, cpu_log[-4000:]
+        cpu_image = read_png(cpu_shot)
+        assert cpu_image[:2] == (480, 320)
+        colors = {pixel(cpu_image, x, y) for y in range(0, 320, 7) for x in range(0, 480, 7)}
+        assert len(colors) >= 2, (label, 'generated stripe pattern was not rendered')
+
+        fallback_shot = smoothed / 'fallback.png'
+        fallback_log = run(smoothed, frames=12, shot=fallback_shot, extra={'POCKET_SMOOTHING_GPU': '1'})
+        assert 'GPU smoothing unavailable; using complete CPU smoothing:' in fallback_log, fallback_log[-4000:]
+        assert 'Display filter unavailable' not in fallback_log, fallback_log[-4000:]
+        assert read_png(fallback_shot) == cpu_image, f'{label} forced fallback differs from complete CPU output'
+
+        script, frames = menu_script({16})
+        cycle_log = run(smoothed, script, frames)
+        following = (smoothing + 1) % 8
+        assert settings(smoothed).get('smoothing') == str(following), settings(smoothed)
+        run(smoothed, frames=8)
+        assert settings(smoothed).get('smoothing') == str(following), settings(smoothed)
+        if following:
+            next_label = 'CAS' if following == 6 else 'HQ3X'
+            assert f' + {next_label} ' in cycle_log, cycle_log[-4000:]
+        print(f'PASS host {label} generated pixels, persistence, CPU default and forced-fallback identity')
+
+    appended = data_dir('smoothing-appended', 'smoothing=4\n')
+    script, frames = menu_script({16})
+    run(appended, script, frames)
+    assert settings(appended).get('smoothing') == '5', settings(appended)
+    run(appended, frames=8)
+    assert settings(appended).get('smoothing') == '5', settings(appended)
+    rejected = data_dir('smoothing-rejected', 'smoothing=8\n')
+    script, frames = menu_script({16})
+    run(rejected, script, frames)
+    assert settings(rejected).get('smoothing') == '1', settings(rejected)
+    run(rejected, frames=8)
+    assert settings(rejected).get('smoothing') == '1', settings(rejected)
+
     # LOOK AROUND starts ON and toggles OFF/ON through both the in-game host row and the library SETTINGS row.
     look = data_dir('look-host')
     script, frames = menu_script({14})
@@ -375,6 +424,7 @@ with tempfile.TemporaryDirectory(prefix='pd-host-graphics-host-') as temporary:
     assert image[:2] == (640, 480)
     assert_performance_half_size(image, 2, fixed_text=False)
 
-print('PASS real graphics menu persistence/restart, LOOK AROUND OFF/ON in host and library, all overlay values, '
-      'two-size border/cutout pixels, three-size half-scale FPS/CPU box/font pixels, performance resize and OFF/ON '
-      'persistence, resize/filter/placement, legacy migration, AUTO vsync and fractional-FF thumbnails')
+print('PASS real graphics menu persistence/restart, appended smoothing pixels and CPU fallbacks, LOOK AROUND OFF/ON '
+      'in host and library, all overlay values, two-size border/cutout pixels, three-size half-scale FPS/CPU '
+      'box/font pixels, performance resize and OFF/ON persistence, resize/filter/placement, legacy migration, '
+      'AUTO vsync and fractional-FF thumbnails')

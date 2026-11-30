@@ -13,7 +13,10 @@ extern "C" {
 enum pocket_display_gl_mode {
   POCKET_DISPLAY_GL_OFF = 0,
   POCKET_DISPLAY_GL_XBRZ,
-  POCKET_DISPLAY_GL_SCALEFX
+  POCKET_DISPLAY_GL_SCALEFX,
+  POCKET_DISPLAY_GL_SHARP_BILINEAR,
+  POCKET_DISPLAY_GL_CAS,
+  POCKET_DISPLAY_GL_HQ3X
 };
 
 enum pocket_display_gl_result {
@@ -45,8 +48,8 @@ const char *pocket_display_gl_renderer(const struct pocket_display_gl *gl);
 const char *pocket_display_gl_last_error(const struct pocket_display_gl *gl);
 
 /* Input and output pixels are R, G, B, A bytes, top row first. The source is read synchronously.
- * XBRZ renders at the requested output size. ScaleFX runs its five passes at 3x, then performs
- * the CPU reference's bilinear-RGB/nearest-alpha resample if another output size was requested.
+ * XBRZ, sharp-bilinear, and CAS render at the requested output size. ScaleFX and HQ3X run at 3x,
+ * then perform the CPU reference's bilinear-RGB/nearest-alpha resample if another size was requested.
  * OK_CPU covers OFF, unavailable OpenGL, unsupported frame sizes, and runtime GL failures.
  * Output is owned by gl and remains valid until the next process call, retry, or destroy.
  * Input must not overlap the current output. */
@@ -67,6 +70,7 @@ pocket_display_gl_process_gpu(struct pocket_display_gl *gl, const void *src, siz
 /* Deterministically selects the no-deletion cleanup branch; this does not simulate a GPU reset itself. */
 void pocket_display_gl_test_simulate_context_loss(struct pocket_display_gl *gl);
 void pocket_display_gl_test_fail_next_window_creation(void);
+void pocket_display_gl_test_fail_next_draw(void);
 #endif
 
 #ifdef __cplusplus

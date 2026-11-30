@@ -33,7 +33,20 @@ struct difference {
 };
 
 static const char *mode_name(enum pocket_display_gl_mode mode) {
-  return mode == POCKET_DISPLAY_GL_XBRZ ? "xBRZ" : mode == POCKET_DISPLAY_GL_SCALEFX ? "ScaleFX" : "OFF";
+  switch (mode) {
+  case POCKET_DISPLAY_GL_XBRZ:
+    return "xBRZ";
+  case POCKET_DISPLAY_GL_SCALEFX:
+    return "ScaleFX";
+  case POCKET_DISPLAY_GL_SHARP_BILINEAR:
+    return "sharp-bilinear";
+  case POCKET_DISPLAY_GL_CAS:
+    return "CAS";
+  case POCKET_DISPLAY_GL_HQ3X:
+    return "HQ3X";
+  default:
+    return "OFF";
+  }
 }
 
 #define TEST_GL_ATTRIBUTES 6
@@ -90,9 +103,20 @@ static void restore_test_gl_attributes(const struct test_gl_attribute_state *sta
 }
 
 static enum pocket_display_shader_smoothing cpu_smoothing(enum pocket_display_gl_mode mode) {
-  return mode == POCKET_DISPLAY_GL_XBRZ   ? POCKET_DISPLAY_SHADER_SMOOTHING_XBRZ
-         : mode == POCKET_DISPLAY_GL_SCALEFX ? POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX
-                                            : POCKET_DISPLAY_SHADER_SMOOTHING_OFF;
+  switch (mode) {
+  case POCKET_DISPLAY_GL_XBRZ:
+    return POCKET_DISPLAY_SHADER_SMOOTHING_XBRZ;
+  case POCKET_DISPLAY_GL_SCALEFX:
+    return POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX;
+  case POCKET_DISPLAY_GL_SHARP_BILINEAR:
+    return POCKET_DISPLAY_SHADER_SMOOTHING_SHARP_BILINEAR;
+  case POCKET_DISPLAY_GL_CAS:
+    return POCKET_DISPLAY_SHADER_SMOOTHING_CAS;
+  case POCKET_DISPLAY_GL_HQ3X:
+    return POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X;
+  default:
+    return POCKET_DISPLAY_SHADER_SMOOTHING_OFF;
+  }
 }
 
 static struct pocket_display_shader *make_reference(enum pocket_display_gl_mode mode) {
@@ -204,6 +228,19 @@ static void print_difference(enum pocket_display_gl_mode mode, const char *label
            difference.actual[0], difference.actual[1], difference.actual[2], difference.actual[3]);
 }
 
+static unsigned rgb_tolerance(enum pocket_display_gl_mode mode) {
+  if (mode == POCKET_DISPLAY_GL_CAS)
+    return 2;
+  return mode == POCKET_DISPLAY_GL_XBRZ || mode == POCKET_DISPLAY_GL_SHARP_BILINEAR ||
+                 mode == POCKET_DISPLAY_GL_HQ3X
+             ? 1
+             : 0;
+}
+
+static unsigned alpha_tolerance(enum pocket_display_gl_mode mode) {
+  return mode == POCKET_DISPLAY_GL_SHARP_BILINEAR ? 1 : 0;
+}
+
 static void run_case_mode(struct pocket_display_gl *gl, struct pocket_display_shader *reference,
                           enum pocket_display_gl_mode mode, const struct fixture *fixture, size_t dst_width,
                           size_t dst_height, enum pocket_display_gl_result expected_result, const char *label,
@@ -226,11 +263,12 @@ static void run_case_mode(struct pocket_display_gl *gl, struct pocket_display_sh
   free(original);
   struct difference difference = compare_frames(&actual, &expected);
   print_difference(mode, label, difference, frame_hash(&actual));
-  CHECK(difference.max_alpha == 0);
-  if (mode == POCKET_DISPLAY_GL_XBRZ && expected_result == POCKET_DISPLAY_GL_OK_GPU)
-    CHECK(difference.max_rgb <= 1);
-  else
+  if (expected_result == POCKET_DISPLAY_GL_OK_GPU) {
+    CHECK(difference.max_rgb <= rgb_tolerance(mode));
+    CHECK(difference.max_alpha <= alpha_tolerance(mode));
+  } else {
     CHECK(difference.pixels == 0);
+  }
 }
 
 static void run_case(struct pocket_display_gl *gl, struct pocket_display_shader *reference,
@@ -240,6 +278,10 @@ static void run_case(struct pocket_display_gl *gl, struct pocket_display_shader 
 }
 
 static void test_invalid_and_off(struct pocket_display_shader *reference) {
+  CHECK(POCKET_DISPLAY_GL_OFF == 0 && POCKET_DISPLAY_GL_XBRZ == 1 && POCKET_DISPLAY_GL_SCALEFX == 2);
+  CHECK(POCKET_DISPLAY_GL_SHARP_BILINEAR == 3 && POCKET_DISPLAY_GL_CAS == 4 && POCKET_DISPLAY_GL_HQ3X == 5);
+  CHECK(POCKET_DISPLAY_SHADER_SMOOTHING_SHARP_BILINEAR == 5 && POCKET_DISPLAY_SHADER_SMOOTHING_CAS == 6 &&
+        POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X == 7);
   CHECK(!pocket_display_gl_create((enum pocket_display_gl_mode)99));
   pocket_display_gl_destroy(NULL);
   struct pocket_display_gl *gl = pocket_display_gl_create(POCKET_DISPLAY_GL_OFF);
@@ -268,17 +310,20 @@ static void test_invalid_and_off(struct pocket_display_shader *reference) {
   puts("PASS invalid arguments, overflow guards, OFF CPU path");
 }
 
-static void test_scalefx_overflow(void) {
-  struct pocket_display_gl *gl = pocket_display_gl_create(POCKET_DISPLAY_GL_SCALEFX);
-  CHECK(gl);
-  const uint8_t pixel[4] = {1, 2, 3, 4};
-  struct pocket_display_gl_frame out;
-  CHECK(pocket_display_gl_process(gl, pixel, POCKET_DISPLAY_SHADER_MAX_DIMENSION, 1,
-                                  POCKET_DISPLAY_SHADER_MAX_DIMENSION * 4, 1, 1, &out) ==
-        POCKET_DISPLAY_GL_INVALID_ARGUMENT);
-  CHECK(!out.pixels && !out.width && !out.height && !out.stride);
-  pocket_display_gl_destroy(gl);
-  puts("PASS ScaleFX 3x intermediate dimension guard");
+static void test_fixed_3x_overflow(void) {
+  const enum pocket_display_gl_mode modes[] = {POCKET_DISPLAY_GL_SCALEFX, POCKET_DISPLAY_GL_HQ3X};
+  for (unsigned i = 0; i < sizeof modes / sizeof modes[0]; i++) {
+    struct pocket_display_gl *gl = pocket_display_gl_create(modes[i]);
+    CHECK(gl);
+    const uint8_t pixel[4] = {1, 2, 3, 4};
+    struct pocket_display_gl_frame out;
+    CHECK(pocket_display_gl_process(gl, pixel, POCKET_DISPLAY_SHADER_MAX_DIMENSION, 1,
+                                    POCKET_DISPLAY_SHADER_MAX_DIMENSION * 4, 1, 1, &out) ==
+          POCKET_DISPLAY_GL_INVALID_ARGUMENT);
+    CHECK(!out.pixels && !out.width && !out.height && !out.stride);
+    pocket_display_gl_destroy(gl);
+  }
+  puts("PASS ScaleFX/HQ3X 3x intermediate dimension guards");
 }
 
 static void run_gpu_suite(enum pocket_display_gl_mode mode) {
@@ -303,6 +348,35 @@ static void run_gpu_suite(enum pocket_display_gl_mode mode) {
   run_case_mode(gl, reference, mode, &geometric, 21, 15, POCKET_DISPLAY_GL_OK_GPU, "GPU-only callback entry", true);
   run_case(gl, reference, mode, &geometric, 17, 13, POCKET_DISPLAY_GL_OK_GPU, "fractional output 17x13");
   run_case(gl, reference, mode, &geometric, 21, 15, POCKET_DISPLAY_GL_OK_GPU, "repeat after target shrink");
+  if (mode == POCKET_DISPLAY_GL_CAS)
+    run_case(gl, reference, mode, &geometric, 7, 5, POCKET_DISPLAY_GL_OK_GPU, "same-size CAS sharpening");
+  if (mode == POCKET_DISPLAY_GL_SHARP_BILINEAR)
+    run_case(gl, reference, mode, &geometric, 35, 10, POCKET_DISPLAY_GL_OK_GPU,
+             "anisotropic 5x/2x sharp prescale");
+  if (mode >= POCKET_DISPLAY_GL_SHARP_BILINEAR)
+    run_case(gl, reference, mode, &geometric, 4, 3, POCKET_DISPLAY_GL_OK_GPU, "downscale 4x3");
+
+  pocket_display_gl_test_fail_next_draw();
+  run_case(gl, reference, mode, &geometric, 17, 13, POCKET_DISPLAY_GL_OK_CPU, "simulated draw failure fallback");
+  CHECK(!pocket_display_gl_gpu_ready(gl));
+  struct pocket_display_gl_frame unavailable;
+  CHECK(pocket_display_gl_process_gpu(gl, geometric.pixels, geometric.width, geometric.height, geometric.stride, 17,
+                                      13, &unavailable) == POCKET_DISPLAY_GL_GPU_UNAVAILABLE);
+  CHECK(!unavailable.pixels && !unavailable.width && !unavailable.height && !unavailable.stride);
+  CHECK(pocket_display_gl_retry(gl));
+  CHECK(pocket_display_gl_gpu_ready(gl));
+  check_test_gl_attributes(&expected_attributes);
+  CHECK(SDL_GL_GetCurrentWindow() == presentation && SDL_GL_GetCurrentContext() == presentation_context);
+  run_case(gl, reference, mode, &geometric, 17, 13, POCKET_DISPLAY_GL_OK_GPU,
+           "retry after simulated draw failure");
+  pocket_display_gl_test_fail_next_draw();
+  CHECK(pocket_display_gl_process_gpu(gl, geometric.pixels, geometric.width, geometric.height, geometric.stride, 17,
+                                      13, &unavailable) == POCKET_DISPLAY_GL_GPU_UNAVAILABLE);
+  CHECK(!unavailable.pixels && !unavailable.width && !unavailable.height && !unavailable.stride);
+  CHECK(!pocket_display_gl_gpu_ready(gl));
+  CHECK(pocket_display_gl_retry(gl));
+  run_case(gl, reference, mode, &geometric, 17, 13, POCKET_DISPLAY_GL_OK_GPU,
+           "retry after GPU-only draw failure");
 
   struct fixture palette = make_fixture(13, 11, 8, 2);
   run_case(gl, reference, mode, &palette, 39, 33, POCKET_DISPLAY_GL_OK_GPU, "palette/alpha 13x11 row length");
@@ -311,6 +385,13 @@ static void run_gpu_suite(enum pocket_display_gl_mode mode) {
   struct fixture random = make_fixture(11, 9, 0, 3);
   run_case(gl, reference, mode, &random, 13, 11, POCKET_DISPLAY_GL_OK_GPU, "original random RGBA 11x9");
   free_fixture(&random);
+  if (mode >= POCKET_DISPLAY_GL_SHARP_BILINEAR) {
+    struct fixture dense = make_fixture(31, 29, 5, 3);
+    run_case(gl, reference, mode, &dense, mode == POCKET_DISPLAY_GL_HQ3X ? 93 : 37,
+             mode == POCKET_DISPLAY_GL_HQ3X ? 87 : 33, POCKET_DISPLAY_GL_OK_GPU,
+             "dense generated RGBA thresholds");
+    free_fixture(&dense);
+  }
 
   struct fixture flat = make_fixture(1, 1, 0, 0);
   const size_t sizes[][2] = {{1, 1}, {5, 2}, {3, 3}};
@@ -416,7 +497,7 @@ static void benchmark(void) {
   const unsigned iterations = 3;
   struct fixture fixture = make_fixture(sw, sh, 12, 1);
   puts("BENCH diagnostic wall-clock measurements only; no hardware performance claim");
-  for (enum pocket_display_gl_mode mode = POCKET_DISPLAY_GL_XBRZ; mode <= POCKET_DISPLAY_GL_SCALEFX; mode++) {
+  for (enum pocket_display_gl_mode mode = POCKET_DISPLAY_GL_XBRZ; mode <= POCKET_DISPLAY_GL_HQ3X; mode++) {
     struct pocket_display_gl *gl = pocket_display_gl_create(mode);
     struct pocket_display_shader *reference = make_reference(mode);
     CHECK(gl && pocket_display_gl_gpu_ready(gl));
@@ -439,11 +520,8 @@ static void benchmark(void) {
     double gpu_ms = (double)(SDL_GetPerformanceCounter() - started) * 1000.0 /
                     (SDL_GetPerformanceFrequency() * iterations);
     struct difference difference = compare_frames(&actual, &expected);
-    CHECK(difference.max_alpha == 0);
-    if (mode == POCKET_DISPLAY_GL_XBRZ)
-      CHECK(difference.max_rgb <= 1);
-    else
-      CHECK(difference.pixels == 0);
+    CHECK(difference.max_rgb <= rgb_tolerance(mode));
+    CHECK(difference.max_alpha <= alpha_tolerance(mode));
     printf("BENCH %s 240x160 -> 720x480 cpu=%.3f ms gpu_readback=%.3f ms differing_pixels=%zu max_rgb_delta=%u\n",
            mode_name(mode), cpu_ms, gpu_ms, difference.pixels, difference.max_rgb);
     pocket_display_shader_destroy(reference);
@@ -483,8 +561,8 @@ int main(int argc, char **argv) {
   }
   test_invalid_and_off(make_reference(POCKET_DISPLAY_GL_OFF));
   if (!force_no_gl)
-    test_scalefx_overflow();
-  for (enum pocket_display_gl_mode mode = POCKET_DISPLAY_GL_XBRZ; mode <= POCKET_DISPLAY_GL_SCALEFX; mode++) {
+    test_fixed_3x_overflow();
+  for (enum pocket_display_gl_mode mode = POCKET_DISPLAY_GL_XBRZ; mode <= POCKET_DISPLAY_GL_HQ3X; mode++) {
     if (force_no_gl)
       run_fallback_suite(mode);
     else

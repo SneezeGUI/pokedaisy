@@ -8,6 +8,8 @@ cores=Path(tempfile.mkdtemp(prefix='pd-cores-'))
 for c in ('pokedaisy_gba_libretro.so','pokedaisy_gbc_libretro.so'):(cores/c).write_bytes(binary.read_bytes())
 options+=['--core',str(cores/'pokedaisy_gba_libretro.so'),'--core',str(cores/'pokedaisy_gbc_libretro.so')]
 extra+=4 # the two cores, armGBA's and zlib's licenses
+repo=Path(__file__).resolve().parents[1]
+extra+=3+sum(path.is_file() for path in (repo/'third_party/hqx').rglob('*')) # CAS/HQ3X/libretro notices and HQ3X provenance
 arch=int.from_bytes(binary.read_bytes()[18:20],'little')
 name='pokedaisy-linux-'+{62:'x86_64',183:'aarch64'}[arch]
 if '--dsperate' in options:name+='-ds-experiment'
@@ -28,6 +30,10 @@ with tempfile.TemporaryDirectory(prefix='pd-linux-package-') as d:
         assert b'"label": "PokeDaisy"' in z.read(name+'/config.json') and z.read(name+'/icon.png')[:4]==b'\x89PNG'
         assert z.read(name+'/pokedaisy-linux')==binary.read_bytes()
         assert name+'/pokedaisy_gba_libretro.so' in names and name+'/licenses/armGBA-MPL-2.0.txt' in names
+        assert name+'/licenses/AMD-FidelityFX-CAS-MIT.txt' in names
+        assert name+'/licenses/hqx-LGPL-2.1.txt' in names and name+'/licenses/libretro-shaders.txt' in names
+        assert name+'/licenses/hqx/upstream/libretro/hqx/resources/hq3x.png' in names
+        assert name+'/licenses/hqx/upstream/grom/src/hq3x.c' in names
         assert b'armGBA: ' in z.read(name+'/SOURCE.txt')
         assert z.getinfo(name+'/launch.sh').external_attr>>16 & 0o111
         assert z.read(name+'/SOURCE.txt').startswith(b'Source: https://github.com/lidor30/pokedaisy')

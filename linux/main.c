@@ -887,7 +887,7 @@ static void host_load(void) {
     }
     if (sscanf(line, "game_overlay=%d", &v) == 1 && v >= PD_HOST_OVERLAY_OFF && v <= PD_HOST_OVERLAY_BEZEL)
       hostSet.gameOverlay = v;
-    if (sscanf(line, "smoothing=%d", &v) == 1 && v >= 0 && v <= POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX)
+    if (sscanf(line, "smoothing=%d", &v) == 1 && v >= 0 && v <= POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X)
       hostSet.smoothing = v;
     if (sscanf(line, "grid_strength=%d", &v) == 1 && v >= 0 && v <= POCKET_DISPLAY_SHADER_GRID_STRONG)
       hostSet.gridStrength = v;
@@ -1666,7 +1666,8 @@ static bool overlay_performance(void) {
 static const char *const displayModeNames[] = {"OFF", "LCD", "SCANLINES", "CRT",
                                                 "GBA COLOR", "EDGE SMOOTH", "LCD PAPER"};
 static const char *const gameOverlayNames[] = {"OFF", "DAISY", "BEZEL"};
-static const char *const smoothingNames[] = {"OFF", "SCALE2X", "XBR", "XBRZ", "SCALEFX"};
+static const char *const smoothingNames[] = {"OFF", "SCALE2X", "XBR", "XBRZ", "SCALEFX",
+                                               "SHARP-BIL.", "CAS", "HQ3X"};
 static const char *const gridNames[] = {"MEDIUM", "SOFT", "STRONG"};
 static const char *const scaleModeNames[] = {"FIT", "ORIGINAL", "INTEGER", "STRETCH"};
 
@@ -1845,10 +1846,13 @@ static bool display_dimensions(struct pocket_display_shader_config_ex config, in
       (config.smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_OFF &&
        config.mode == POCKET_DISPLAY_SHADER_EDGE_SMOOTH))
     scale = 2;
-  else if (config.smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX)
+  else if (config.smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX ||
+           config.smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X)
     scale = 3;
   else if (config.smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_XBR ||
-           config.smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_XBRZ)
+           config.smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_XBRZ ||
+           config.smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_SHARP_BILINEAR ||
+           config.smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_CAS)
     scale = fit < 3 ? fit : 3;
   else if (config.mode == POCKET_DISPLAY_SHADER_LCD || config.mode == POCKET_DISPLAY_SHADER_SCANLINES ||
            config.mode == POCKET_DISPLAY_SHADER_LCD_PAPER || config.unlit_screen)
@@ -1861,6 +1865,22 @@ static bool display_dimensions(struct pocket_display_shader_config_ex config, in
   *out_w = sw * scale;
   *out_h = sh * scale;
   return true;
+}
+static const char *display_gpu_smoothing_name(enum pocket_display_shader_smoothing smoothing) {
+  switch (smoothing) {
+  case POCKET_DISPLAY_SHADER_SMOOTHING_XBRZ:
+    return "xBRZ";
+  case POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX:
+    return "ScaleFX";
+  case POCKET_DISPLAY_SHADER_SMOOTHING_SHARP_BILINEAR:
+    return "sharp-bilinear";
+  case POCKET_DISPLAY_SHADER_SMOOTHING_CAS:
+    return "CAS";
+  case POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X:
+    return "HQ3X";
+  default:
+    return "unknown";
+  }
 }
 static bool display_gpu_smooth(void *context, enum pocket_display_shader_smoothing smoothing, const void *src,
                                size_t sw, size_t sh, size_t src_stride, size_t dw, size_t dh,
@@ -1876,8 +1896,7 @@ static bool display_gpu_smooth(void *context, enum pocket_display_shader_smoothi
   if (!displayGPUErrorReported) {
     displayGPUErrorReported = true;
     fprintf(stderr, "GPU %s smoothing failed; using complete CPU smoothing: %s\n",
-            smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_XBRZ ? "xBRZ" : "ScaleFX",
-            pocket_display_gl_last_error(context));
+            display_gpu_smoothing_name(smoothing), pocket_display_gl_last_error(context));
   }
   return false;
 }
@@ -1891,10 +1910,26 @@ static void display_gpu_detach(void) {
 }
 static void display_gpu_attach(struct pocket_display_shader_config_ex config) {
   const char *opt_in = getenv("POCKET_SMOOTHING_GPU");
-  enum pocket_display_gl_mode mode =
-      config.smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_XBRZ   ? POCKET_DISPLAY_GL_XBRZ
-      : config.smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX ? POCKET_DISPLAY_GL_SCALEFX
-                                                                   : POCKET_DISPLAY_GL_OFF;
+  enum pocket_display_gl_mode mode = POCKET_DISPLAY_GL_OFF;
+  switch (config.smoothing) {
+  case POCKET_DISPLAY_SHADER_SMOOTHING_XBRZ:
+    mode = POCKET_DISPLAY_GL_XBRZ;
+    break;
+  case POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX:
+    mode = POCKET_DISPLAY_GL_SCALEFX;
+    break;
+  case POCKET_DISPLAY_SHADER_SMOOTHING_SHARP_BILINEAR:
+    mode = POCKET_DISPLAY_GL_SHARP_BILINEAR;
+    break;
+  case POCKET_DISPLAY_SHADER_SMOOTHING_CAS:
+    mode = POCKET_DISPLAY_GL_CAS;
+    break;
+  case POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X:
+    mode = POCKET_DISPLAY_GL_HQ3X;
+    break;
+  default:
+    break;
+  }
   if (!opt_in || strcmp(opt_in, "1"))
     mode = POCKET_DISPLAY_GL_OFF;
   if (displayGPU && displayGPUMode != mode)
@@ -3733,7 +3768,7 @@ static void run_game(const char *path, int maxFrames, const char *shot, bool fro
           host_save();
           break;
         case M_SMOOTHING:
-          hostSet.smoothing = (hostSet.smoothing + 1) % (POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX + 1);
+          hostSet.smoothing = (hostSet.smoothing + 1) % (POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X + 1);
           host_save();
           break;
         case M_GBA_COLORS:
@@ -4085,8 +4120,8 @@ static void lib_step(int row, int dir) {
     hostSet.gridStrength = (hostSet.gridStrength + dir + POCKET_DISPLAY_SHADER_GRID_STRONG + 1) %
                            (POCKET_DISPLAY_SHADER_GRID_STRONG + 1);
   else if (row == LIB_SMOOTHING)
-    hostSet.smoothing = (hostSet.smoothing + dir + POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX + 1) %
-                        (POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX + 1);
+    hostSet.smoothing = (hostSet.smoothing + dir + POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X + 1) %
+                        (POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X + 1);
   else if (row == LIB_GBA_COLORS)
     hostSet.gbaColors = !hostSet.gbaColors;
   else if (row == LIB_UNLIT)

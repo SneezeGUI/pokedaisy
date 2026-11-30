@@ -27,7 +27,10 @@ enum pocket_display_shader_smoothing {
   POCKET_DISPLAY_SHADER_SMOOTHING_SCALE2X,
   POCKET_DISPLAY_SHADER_SMOOTHING_XBR,
   POCKET_DISPLAY_SHADER_SMOOTHING_XBRZ,
-  POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX
+  POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX,
+  POCKET_DISPLAY_SHADER_SMOOTHING_SHARP_BILINEAR,
+  POCKET_DISPLAY_SHADER_SMOOTHING_CAS,
+  POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X
 };
 
 enum pocket_display_shader_grid_strength {
@@ -50,6 +53,10 @@ struct pocket_display_shader_config {
  * XBR renders at the largest per-axis integer source multiple fitting the requested output.
  * XBRZ renders at the requested size, or that integer multiple for a prescaled LCD/scanline filter.
  * ScaleFX executes all five asset passes at a fixed 3x; Scale2x executes its fixed 2x algorithm.
+ * SHARP_BILINEAR and CAS render at the requested size, or that integer multiple for a prescaled
+ * LCD/scanline filter. Sharp-bilinear uses automatic integer prescale with fractional blends only
+ * at source-texel boundaries. CAS bilinearly scales first, then sharpens with AMD's default
+ * sharpness and the documented gamma-2.0 UNORM conversion. HQ3X executes its fixed 3x algorithm.
  * Intermediate pictures are linearly resampled only where Android's pass chain does so. */
 struct pocket_display_shader_config_ex {
   enum pocket_display_shader_mode mode;
@@ -75,7 +82,7 @@ enum pocket_display_shader_result {
 
 struct pocket_display_shader;
 
-/* Optional XBRZ/ScaleFX acceleration at the smoothing stage. The input has already had GBA colors applied.
+/* Optional acceleration at the smoothing stage. The input has already had GBA colors applied.
  * On success, return true and provide a tightly packed frame owned by the callback until this process call returns.
  * Returning false, or returning an invalid frame, runs the complete existing CPU smoother instead. UNLIT and the
  * selected filter always run afterwards. The callback is never invoked for OFF, Scale2x, or XBR smoothing. */

@@ -2,7 +2,9 @@
  * GBA colour follows mGBA's gba-color.shader defaults (Pokefan531 and hunterk, MPL-2.0).
  * LCD and scanline cell masks follow mGBA's shaders by Dominus Iniquitatis (MIT).
  * LCD PAPER and UNLIT follow PokeDaisy's ScreenShaders.kt. xBR (Hyllian), xBRZ
- * (Hyllian / Zenju), and ScaleFX (Sp00kyFox) are CPU ports of the bundled MIT shaders. */
+ * (Hyllian / Zenju), and ScaleFX (Sp00kyFox) are CPU ports of the bundled MIT shaders.
+ * Sharp-bilinear is Themaister's public-domain shader, CAS is AMD's MIT FidelityFX CAS,
+ * and HQ3X is Maxim Stepin / Cameron Zemek's LGPL-2.1-or-later algorithm. See NOTICE. */
 #include "display_shader.h"
 
 #include <math.h>
@@ -112,7 +114,7 @@ static uint32_t grid_dim(const struct pocket_display_shader *s, uint32_t p) {
 struct pocket_display_shader *
 pocket_display_shader_create_ex(struct pocket_display_shader_config_ex config) {
   if ((unsigned)config.mode > POCKET_DISPLAY_SHADER_LCD_PAPER ||
-      (unsigned)config.smoothing > POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX ||
+      (unsigned)config.smoothing > POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X ||
       (unsigned)config.grid_strength > POCKET_DISPLAY_SHADER_GRID_STRONG)
     return NULL;
   struct pocket_display_shader *s = calloc(1, sizeof *s);
@@ -414,6 +416,94 @@ static void resample_picture(uint8_t *dst, size_t dw, size_t dh, const uint8_t *
     for (size_t x = 0; x < dw; x++)
       store_rgba(dst + y * dst_stride + x * 4, sample_linear(src, src_stride, sw, sh, (x + 0.5f) / dw, v));
   }
+}
+
+/* Themaister's sharp-bilinear.cg, public domain. libretro/common-shaders commit
+ * 9c0d839a19651dffc9898da7673574a20fb39415, interpolation/shaders/sharp-bilinear.cg. */
+static uint32_t sample_sharp_rgba(const uint8_t *src, size_t stride, size_t w, size_t h, float u, float v) {
+  float px = u * w - 0.5f, py = v * h - 0.5f;
+  float bx = floorf(px), by = floorf(py);
+  ptrdiff_t x0 = (ptrdiff_t)bx, y0 = (ptrdiff_t)by;
+  float fx = px - bx, fy = py - by;
+  uint32_t p00 = fetch(src, stride, w, h, x0, y0);
+  uint32_t p10 = fetch(src, stride, w, h, x0 + 1, y0);
+  uint32_t p01 = fetch(src, stride, w, h, x0, y0 + 1);
+  uint32_t p11 = fetch(src, stride, w, h, x0 + 1, y0 + 1);
+  uint8_t channels[4];
+  for (unsigned c = 0; c < 4; c++) {
+    float a = rgba_channel(p00, c) / 255.0f, b = rgba_channel(p10, c) / 255.0f;
+    float d = rgba_channel(p01, c) / 255.0f, e = rgba_channel(p11, c) / 255.0f;
+    float row0 = a + (b - a) * fx, row1 = d + (e - d) * fx;
+    channels[c] = (uint8_t)lrintf(clamp01(row0 + (row1 - row0) * fy) * 255.0f);
+  }
+  return (uint32_t)channels[0] << 24 | (uint32_t)channels[1] << 16 | (uint32_t)channels[2] << 8 | channels[3];
+}
+
+static void render_sharp_bilinear(uint8_t *dst, size_t dw, size_t dh, const uint8_t *src, size_t src_stride,
+                                  size_t sw, size_t sh) {
+  size_t dst_stride = dw * 4;
+  float scale_x = (float)(dw / sw ? dw / sw : 1), scale_y = (float)(dh / sh ? dh / sh : 1);
+  float range_x = 0.5f - 0.5f / scale_x, range_y = 0.5f - 0.5f / scale_y;
+  for (size_t y = 0; y < dh; y++) {
+    float texel_y = (y + 0.5f) / dh * sh;
+    float base_y = floorf(texel_y), s_y = texel_y - base_y;
+    float center_y = s_y - 0.5f;
+    float clamped_y = fmaxf(-range_y, fminf(range_y, center_y));
+    float fy = (center_y - clamped_y) * scale_y + 0.5f;
+    for (size_t x = 0; x < dw; x++) {
+      float texel_x = (x + 0.5f) / dw * sw;
+      float base_x = floorf(texel_x), s_x = texel_x - base_x;
+      float center_x = s_x - 0.5f;
+      float clamped_x = fmaxf(-range_x, fminf(range_x, center_x));
+      float fx = (center_x - clamped_x) * scale_x + 0.5f;
+      uint32_t p = sample_sharp_rgba(src, src_stride, sw, sh, (base_x + fx) / sw, (base_y + fy) / sh);
+      store_rgba(dst + y * dst_stride + x * 4, p);
+    }
+  }
+}
+
+/* AMD FidelityFX CAS 1.20190610, Copyright (c) 2017-2019 Advanced Micro Devices, Inc., MIT.
+ * GPUOpen-Effects/FidelityFX-CAS commit 9fabcc9a2c45f958aff55ddfda337e74ef894b7f,
+ * ffx-cas/ffx_cas.h: CasSetup(sharpness=0) and the default no-scaling CasFilter path.
+ * Bilinear scaling happens first; CasInput/CasOutput use AMD's gamma-2.0 UNORM conversion. */
+static struct zrgb zfetch(const uint8_t *src, size_t stride, size_t w, size_t h, ptrdiff_t x, ptrdiff_t y);
+static void zstore(uint8_t *out, struct zrgb c, uint32_t alpha);
+
+static struct zrgb cas_fetch(const uint8_t *src, size_t stride, size_t w, size_t h, ptrdiff_t x, ptrdiff_t y) {
+  struct zrgb c = zfetch(src, stride, w, h, x, y);
+  c.r *= c.r;
+  c.g *= c.g;
+  c.b *= c.b;
+  return c;
+}
+
+static bool render_cas(struct pocket_display_shader *s, uint8_t *dst, size_t dw, size_t dh, const uint8_t *src,
+                       size_t src_stride, size_t sw, size_t sh) {
+  uint8_t *scaled = reserve_work(s, 1, dw, dh);
+  if (!scaled)
+    return false;
+  resample_picture(scaled, dw, dh, src, src_stride, sw, sh);
+  size_t stride = dw * 4;
+  for (size_t y = 0; y < dh; y++)
+    for (size_t x = 0; x < dw; x++) {
+      ptrdiff_t px = (ptrdiff_t)x, py = (ptrdiff_t)y;
+      struct zrgb b = cas_fetch(scaled, stride, dw, dh, px, py - 1);
+      struct zrgb d = cas_fetch(scaled, stride, dw, dh, px - 1, py);
+      struct zrgb e = cas_fetch(scaled, stride, dw, dh, px, py);
+      struct zrgb f = cas_fetch(scaled, stride, dw, dh, px + 1, py);
+      struct zrgb h = cas_fetch(scaled, stride, dw, dh, px, py + 1);
+      float mn = fminf(fminf(fminf(d.g, e.g), f.g), fminf(b.g, h.g));
+      float mx = fmaxf(fmaxf(fmaxf(d.g, e.g), f.g), fmaxf(b.g, h.g));
+      float weight = mx > 0 ? -sqrtf(clamp01(fminf(mn, 1.0f - mx) / mx)) / 8.0f : 0.0f;
+      float rcp_weight = 1.0f / (1.0f + 4.0f * weight);
+      struct zrgb result = {
+          sqrtf(clamp01((b.r * weight + d.r * weight + f.r * weight + h.r * weight + e.r) * rcp_weight)),
+          sqrtf(clamp01((b.g * weight + d.g * weight + f.g * weight + h.g * weight + e.g) * rcp_weight)),
+          sqrtf(clamp01((b.b * weight + d.b * weight + f.b * weight + h.b * weight + e.b) * rcp_weight))};
+      uint32_t alpha = fetch(scaled, stride, dw, dh, px, py) & 0xffu;
+      zstore(dst + y * stride + x * 4, result, alpha);
+    }
+  return true;
 }
 
 static void render_scale2x(uint8_t *dst, const uint8_t *src, size_t src_stride, size_t sw, size_t sh) {
@@ -1199,6 +1289,425 @@ static bool render_scalefx(struct pocket_display_shader *s, uint8_t *output, con
   return true;
 }
 
+/* HQ3X: Copyright (C) 2003 Maxim Stepin, Copyright (C) 2010 Cameron Zemek,
+ * Copyright (C) 2011 Francois Gannaz, LGPL-2.1-or-later; see
+ * third_party/licenses/hqx-LGPL-2.1.txt. Adapted to packed RGBA with source-center
+ * alpha on 2026-11-30. The operation tables below mechanically encode every case
+ * and cross-branch in hq3x.c from grom358/hqx commit
+ * a1c7d415f4bb7b947c4c2e47faf220b0148f4bac. Each packed row holds nine 5-bit
+ * interpolation operations in output order, top-left to bottom-right.
+ * Cross maps are indexed by four equal-neighbor flags: left/up, up/right, down/left,
+ * and right/down, respectively. */
+static const uint64_t hq3x_rows[] = {
+  UINT64_C(0x1a9d14612c23), UINT64_C(0x1a9d146124c0), UINT64_C(0x1a9d146124c2),
+  UINT64_C(0x1a9d146128c0), UINT64_C(0x1a9d146128c2), UINT64_C(0x1a9c94632c20),
+  UINT64_C(0x1a9c94632c21), UINT64_C(0x1a9c946324c0), UINT64_C(0x1a9c946724e4),
+  UINT64_C(0x1a9c946324c6), UINT64_C(0x1a9c946328c0), UINT64_C(0x1a9c94612d05),
+  UINT64_C(0x1a9c946328c6), UINT64_C(0x199d0c612423), UINT64_C(0x199d0c6124c0),
+  UINT64_C(0x199d206130e0), UINT64_C(0x199d0c6124c2), UINT64_C(0x199d14613503),
+  UINT64_C(0x199d0c610423), UINT64_C(0x199d0c6118c0), UINT64_C(0x199d0c6118c2),
+  UINT64_C(0x199c8c632420), UINT64_C(0x199c8c632421), UINT64_C(0x199c8c6318c6),
+  UINT64_C(0x199c8c6718c4), UINT64_C(0x199ca06330c6), UINT64_C(0x199ca06730c4),
+  UINT64_C(0x199c8c6324c6), UINT64_C(0x199c8c6724e4), UINT64_C(0x199c8c630420),
+  UINT64_C(0x199c8c630421), UINT64_C(0x199c8c6318c0), UINT64_C(0x199ca06330e0),
+  UINT64_C(0x1a9cd4632c20), UINT64_C(0x1a9cd4632c21), UINT64_C(0x1a9cd46324c0),
+  UINT64_C(0x1a9d1467a425), UINT64_C(0x1a9cd46324c6), UINT64_C(0x1a9cd46328c0),
+  UINT64_C(0x1a9cd46328c3), UINT64_C(0x1a9cd46328c6), UINT64_C(0x199ccc632420),
+  UINT64_C(0x199ccc632421), UINT64_C(0x199ccc6324c0), UINT64_C(0x199ccc6324c3),
+  UINT64_C(0x199ccc632cc0), UINT64_C(0x199ccc632cc3), UINT64_C(0x199ccc6324c6),
+  UINT64_C(0x199ccc6724e4), UINT64_C(0x199ccc632cc6), UINT64_C(0x199ccc672ce4),
+  UINT64_C(0x199ccc630420), UINT64_C(0x199ccc630421), UINT64_C(0x199ccc6318c0),
+  UINT64_C(0x199ce06330e0), UINT64_C(0x199ccc6318c6), UINT64_C(0x199ccc6318c3),
+  UINT64_C(0x199ce06330c6), UINT64_C(0x199ce06330c3), UINT64_C(0x193494612c23),
+  UINT64_C(0x1934946124c0), UINT64_C(0x1934946124c2), UINT64_C(0x1934946128c0),
+  UINT64_C(0x1934946128c2), UINT64_C(0x193494632c20), UINT64_C(0x19bd54672c20),
+  UINT64_C(0x193494632c21), UINT64_C(0x199d9467ac23), UINT64_C(0x1931946324c6),
+  UINT64_C(0x1931946324e4), UINT64_C(0x19bd546324c6), UINT64_C(0x19bd546324e4),
+  UINT64_C(0x1934946324c6), UINT64_C(0x1934946724e4), UINT64_C(0x1934946328c0),
+  UINT64_C(0x1934946328c3), UINT64_C(0x1935146328c0), UINT64_C(0x1935146328c3),
+  UINT64_C(0x1934946328c6), UINT64_C(0x1934946728e4), UINT64_C(0x1935146328c6),
+  UINT64_C(0x1935146728e4), UINT64_C(0x19348c612423), UINT64_C(0x1bbca0612423),
+  UINT64_C(0x06348c6118c0), UINT64_C(0x06348c6130e0), UINT64_C(0x1bbc8c6118c0),
+  UINT64_C(0x1bbc8c6130e0), UINT64_C(0x19348c6124c2), UINT64_C(0x19348c612cc2),
+  UINT64_C(0x1a348c6124c2), UINT64_C(0x1a348c612cc2), UINT64_C(0x19348c610423),
+  UINT64_C(0x1c9ca2612c23), UINT64_C(0x19348c6118c0), UINT64_C(0x1934a06130e0),
+  UINT64_C(0x19348c6118c2), UINT64_C(0x1934a06130e2), UINT64_C(0x1a348c6118c2),
+  UINT64_C(0x1a34a06130e2), UINT64_C(0x06318c632420), UINT64_C(0x06354c672420),
+  UINT64_C(0x1b31a0632420), UINT64_C(0x1b3560672420), UINT64_C(0x19348c632421),
+  UINT64_C(0x19350c632421), UINT64_C(0x1a348c632421), UINT64_C(0x1a350c632421),
+  UINT64_C(0x19348c6324c0), UINT64_C(0x19348c6324c3), UINT64_C(0x19348c632cc0),
+  UINT64_C(0x19348c632cc3), UINT64_C(0x19350c6324c0), UINT64_C(0x19350c6324c3),
+  UINT64_C(0x19350c632cc0), UINT64_C(0x19350c632cc3), UINT64_C(0x1a348c6324c0),
+  UINT64_C(0x1a348c6324c3), UINT64_C(0x1a348c632cc0), UINT64_C(0x1a348c632cc3),
+  UINT64_C(0x1a350c6324c0), UINT64_C(0x1a350c6324c3), UINT64_C(0x1a350c632cc0),
+  UINT64_C(0x1a350c632cc3), UINT64_C(0x19348c6324c6), UINT64_C(0x19348c6724e4),
+  UINT64_C(0x19348c632cc6), UINT64_C(0x19348c672ce4), UINT64_C(0x19350c6324c6),
+  UINT64_C(0x19350c6724e4), UINT64_C(0x19350c632cc6), UINT64_C(0x19350c672ce4),
+  UINT64_C(0x1a348c6324c6), UINT64_C(0x1a348c6724e4), UINT64_C(0x1a348c632cc6),
+  UINT64_C(0x1a348c672ce4), UINT64_C(0x1a350c6324c6), UINT64_C(0x1a350c6724e4),
+  UINT64_C(0x1a350c632cc6), UINT64_C(0x1a350c672ce4), UINT64_C(0x19348c630420),
+  UINT64_C(0x19350c630420), UINT64_C(0x1a348c630420), UINT64_C(0x1a350c630420),
+  UINT64_C(0x19348c630421), UINT64_C(0x19350c630421), UINT64_C(0x1a348c630421),
+  UINT64_C(0x1a350c630421), UINT64_C(0x19348c6318c0), UINT64_C(0x19348c6318c3),
+  UINT64_C(0x1934a06330e0), UINT64_C(0x1934a06330e3), UINT64_C(0x19350c6318c0),
+  UINT64_C(0x19350c6318c3), UINT64_C(0x1935206330e0), UINT64_C(0x1935206330e3),
+  UINT64_C(0x1a348c6318c0), UINT64_C(0x1a348c6318c3), UINT64_C(0x1a34a06330e0),
+  UINT64_C(0x1a34a06330e3), UINT64_C(0x1a350c6318c0), UINT64_C(0x1a350c6318c3),
+  UINT64_C(0x1a35206330e0), UINT64_C(0x1a35206330e3), UINT64_C(0x19348c6318c6),
+  UINT64_C(0x19348c6718c4), UINT64_C(0x1934a06330c6), UINT64_C(0x1934a06730c4),
+  UINT64_C(0x193094612c23), UINT64_C(0x1930946124c0), UINT64_C(0x1930946124c2),
+  UINT64_C(0x1930946128c0), UINT64_C(0x1930946128c2), UINT64_C(0x193194632c20),
+  UINT64_C(0x193194632c21), UINT64_C(0x1931946324c0), UINT64_C(0x19bd546724c0),
+  UINT64_C(0x1931946328c0), UINT64_C(0x19bd546728c0), UINT64_C(0x1931946328c6),
+  UINT64_C(0x1931946328c3), UINT64_C(0x19bd546328c6), UINT64_C(0x19bd546328c3),
+  UINT64_C(0x19308c612423), UINT64_C(0x1cc514612423), UINT64_C(0x19308c6124c0),
+  UINT64_C(0x19308c612cc0), UINT64_C(0x1a308c6124c0), UINT64_C(0x1a308c612cc0),
+  UINT64_C(0x19308c6124c2), UINT64_C(0x19308c612cc2), UINT64_C(0x1a308c6124c2),
+  UINT64_C(0x1a308c612cc2), UINT64_C(0x19308c610423), UINT64_C(0x1a308c610423),
+  UINT64_C(0x19308c6118c0), UINT64_C(0x1930a06130e0), UINT64_C(0x19308c6118c2),
+  UINT64_C(0x193094613503), UINT64_C(0x19318c632420), UINT64_C(0x19bd4c672420),
+  UINT64_C(0x19318c632421), UINT64_C(0x19bd4c672421), UINT64_C(0x1a318c632421),
+  UINT64_C(0x1abd4c672421), UINT64_C(0x19318c6324c0), UINT64_C(0x19318c6324c3),
+  UINT64_C(0x19318c632cc0), UINT64_C(0x19318c632cc3), UINT64_C(0x19bd4c6724c0),
+  UINT64_C(0x19bd4c6724c3), UINT64_C(0x19bd4c672cc0), UINT64_C(0x19bd4c672cc3),
+  UINT64_C(0x1a318c6324c0), UINT64_C(0x1a318c6324c3), UINT64_C(0x1a318c632cc0),
+  UINT64_C(0x1a318c632cc3), UINT64_C(0x1abd4c6724c0), UINT64_C(0x1abd4c6724c3),
+  UINT64_C(0x1abd4c672cc0), UINT64_C(0x1abd4c672cc3), UINT64_C(0x19318c6324c6),
+  UINT64_C(0x19318c6324e4), UINT64_C(0x19bd4c6324c6), UINT64_C(0x19bd4c6324e4),
+  UINT64_C(0x19318c630420), UINT64_C(0x19bd4c670420), UINT64_C(0x19318c630421),
+  UINT64_C(0x199d8c678423), UINT64_C(0x19318c6318c0), UINT64_C(0x1931a06330e0),
+  UINT64_C(0x19bd4c6718c0), UINT64_C(0x19bd606730e0), UINT64_C(0x19318c6318c6),
+  UINT64_C(0x19318c6718e3), UINT64_C(0x1931a06330c6), UINT64_C(0x1931a06730e3),
+  UINT64_C(0x19bd4c6318c6), UINT64_C(0x19bd4c6718e3), UINT64_C(0x19bd606330c6),
+  UINT64_C(0x19bd606730e3), UINT64_C(0x139d0c612423), UINT64_C(0x139d0c6124c0),
+  UINT64_C(0x1a9d22613420), UINT64_C(0x139d0c6124c2), UINT64_C(0x139d0c612cc2),
+  UINT64_C(0x139d0c610423), UINT64_C(0x139d0c6118c0), UINT64_C(0x139d0c6118c2),
+  UINT64_C(0x139c8c632420), UINT64_C(0x139c8c632421), UINT64_C(0x139c8c6324c0),
+  UINT64_C(0x139c8c6324c3), UINT64_C(0x139c8c632cc0), UINT64_C(0x139c8c632cc3),
+  UINT64_C(0x139c8c6324c6), UINT64_C(0x139c8c6724e4), UINT64_C(0x139c8c630420),
+  UINT64_C(0x139c8c630421), UINT64_C(0x139c8c6318c0), UINT64_C(0x139c8c6318c3),
+  UINT64_C(0x139ca06330e0), UINT64_C(0x139ca06330e3), UINT64_C(0x139c8c6318c6),
+  UINT64_C(0x139c8c6718c4), UINT64_C(0x139c8c632cc6), UINT64_C(0x139c8c672cc4),
+  UINT64_C(0x139ccc632420), UINT64_C(0x139ccc632421), UINT64_C(0x139ccc6324c0),
+  UINT64_C(0x139ccc6324c3), UINT64_C(0x139ccc632cc0), UINT64_C(0x139ccc632cc3),
+  UINT64_C(0x139ccc6324c6), UINT64_C(0x139d0c67a425), UINT64_C(0x139ccc630420),
+  UINT64_C(0x139ccc630421), UINT64_C(0x139ccc6318c0), UINT64_C(0x1a9ce2633420),
+  UINT64_C(0x139ccc6318c6), UINT64_C(0x139ccc6318c3), UINT64_C(0x139ccc632cc6),
+  UINT64_C(0x0a3494612c23), UINT64_C(0x0a34946124c0), UINT64_C(0x0a34946124c2),
+  UINT64_C(0x0a34946128c0), UINT64_C(0x0a34946128c2), UINT64_C(0x0a3494632c20),
+  UINT64_C(0x1ac594612c20), UINT64_C(0x0a3494632c21), UINT64_C(0x0a3514632c21),
+  UINT64_C(0x0a34946324c0), UINT64_C(0x0a34946324c3), UINT64_C(0x0a35146324c0),
+  UINT64_C(0x0a35146324c3), UINT64_C(0x0a34946324c6), UINT64_C(0x0a34946724e4),
+  UINT64_C(0x0a34946328c0), UINT64_C(0x0a34946328c3), UINT64_C(0x0a35146328c0),
+  UINT64_C(0x0a35146328c3), UINT64_C(0x0a34946328c6), UINT64_C(0x0a3494612d05),
+  UINT64_C(0x06348c612423), UINT64_C(0x06348c6124c0), UINT64_C(0x1bbca06124c0),
+  UINT64_C(0x06348c6124c2), UINT64_C(0x1bbca06124c2), UINT64_C(0x06348c610423),
+  UINT64_C(0x06348c6118c2), UINT64_C(0x06348c612cc2), UINT64_C(0x1bbc8c6118c2),
+  UINT64_C(0x1bbc8c612cc2), UINT64_C(0x06348c632420), UINT64_C(0x1bbca0632420),
+  UINT64_C(0x06348c632421), UINT64_C(0x1bbca0632421), UINT64_C(0x06348c6324c0),
+  UINT64_C(0x06348c6324c3), UINT64_C(0x06348c632cc0), UINT64_C(0x06348c632cc3),
+  UINT64_C(0x06350c6324c0), UINT64_C(0x06350c6324c3), UINT64_C(0x06350c632cc0),
+  UINT64_C(0x06350c632cc3), UINT64_C(0x1bbca06324c0), UINT64_C(0x1bbca06324c3),
+  UINT64_C(0x1bbca0632cc0), UINT64_C(0x1bbca0632cc3), UINT64_C(0x1bbd206324c0),
+  UINT64_C(0x1bbd206324c3), UINT64_C(0x1bbd20632cc0), UINT64_C(0x1bbd20632cc3),
+  UINT64_C(0x06348c6324c6), UINT64_C(0x06348c6724e4), UINT64_C(0x1bbca06324c6),
+  UINT64_C(0x1bbca06724e4), UINT64_C(0x06348c630420), UINT64_C(0x06350c630420),
+  UINT64_C(0x1bbca0630420), UINT64_C(0x1bbd20630420), UINT64_C(0x06348c630421),
+  UINT64_C(0x1c9ca2632c21), UINT64_C(0x06348c6318c0), UINT64_C(0x06348c6330e0),
+  UINT64_C(0x1bbc8c6318c0), UINT64_C(0x1bbc8c6330e0), UINT64_C(0x06348c6318c6),
+  UINT64_C(0x06348c6718c4), UINT64_C(0x0634a0632ce6), UINT64_C(0x0634a0672ce4),
+  UINT64_C(0x1bbc8c6318c6), UINT64_C(0x1bbc8c6718c4), UINT64_C(0x1bbca0632ce6),
+  UINT64_C(0x1bbca0672ce4), UINT64_C(0x0a3094612c23), UINT64_C(0x0a30946124c0),
+  UINT64_C(0x0a30946124c2), UINT64_C(0x0a30946128c0), UINT64_C(0x0a30946128c2),
+  UINT64_C(0x0a3194632c20), UINT64_C(0x0a3194632c21), UINT64_C(0x0a31946324c0),
+  UINT64_C(0x0a31946324c3), UINT64_C(0x0abd546724c0), UINT64_C(0x0abd546724c3),
+  UINT64_C(0x0a31946324c6), UINT64_C(0x0a31946324e4), UINT64_C(0x0a35146324c6),
+  UINT64_C(0x0a35146324e4), UINT64_C(0x0a31946328c0), UINT64_C(0x1ac5946128c0),
+  UINT64_C(0x0a31946328c6), UINT64_C(0x0a31946328c3), UINT64_C(0x0a35146328c6),
+  UINT64_C(0x06308c612423), UINT64_C(0x06308c6124c0), UINT64_C(0x06308c612cc0),
+  UINT64_C(0x1bb8a06124c0), UINT64_C(0x1bb8a0612cc0), UINT64_C(0x06308c6124c2),
+  UINT64_C(0x1cc5146124c2), UINT64_C(0x06308c610423), UINT64_C(0x06308c6118c0),
+  UINT64_C(0x06308c6130e0), UINT64_C(0x1a308c6118c0), UINT64_C(0x1a308c6130e0),
+  UINT64_C(0x06308c6118c2), UINT64_C(0x06308c612cc2), UINT64_C(0x1a308c6118c2),
+  UINT64_C(0x06318c632421), UINT64_C(0x06350c632421), UINT64_C(0x1b31a0632421),
+  UINT64_C(0x1b3520632421), UINT64_C(0x06318c6324c0), UINT64_C(0x06354c6724c0),
+  UINT64_C(0x1b31a06324c0), UINT64_C(0x1b35606724c0), UINT64_C(0x06318c6324c6),
+  UINT64_C(0x06318c6324e4), UINT64_C(0x06bd0c6724c6), UINT64_C(0x06bd0c6724e4),
+  UINT64_C(0x1b31a06324c6), UINT64_C(0x1b31a06324e4), UINT64_C(0x1bbd206724c6),
+  UINT64_C(0x1bbd206724e4), UINT64_C(0x06318c630420), UINT64_C(0x06354c670420),
+  UINT64_C(0x1a318c630420), UINT64_C(0x1a354c670420), UINT64_C(0x06318c630421),
+  UINT64_C(0x06350c630421), UINT64_C(0x1a318c630421), UINT64_C(0x06318c6318c0),
+  UINT64_C(0x06318c6330e0), UINT64_C(0x06354c6718c0), UINT64_C(0x06354c6730e0),
+  UINT64_C(0x1ab9a06318c0), UINT64_C(0x1ab9a06330e0), UINT64_C(0x1abd606718c0),
+  UINT64_C(0x1abd606730e0), UINT64_C(0x06318c6318c6), UINT64_C(0x06318c6318c3),
+  UINT64_C(0x06318c632cc6), UINT64_C(0x06318c632cc3), UINT64_C(0x06350c6318c6),
+  UINT64_C(0x06350c6318c3), UINT64_C(0x06350c632cc6), UINT64_C(0x1a318c6318c6),
+  UINT64_C(0x1a318c6318c3), UINT64_C(0x1a318c632cc6), UINT64_C(0x1a350c6318c6),
+};
+
+static const uint16_t hq3x_cross_maps[157][16] = {
+  {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+  {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1},
+  {2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2},
+  {3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3},
+  {4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4},
+  {5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5},
+  {6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6},
+  {7, 8, 7, 8, 7, 8, 7, 8, 7, 8, 7, 8, 7, 8, 7, 8},
+  {9, 8, 9, 8, 9, 8, 9, 8, 9, 8, 9, 8, 9, 8, 9, 8},
+  {10, 11, 10, 11, 10, 11, 10, 11, 10, 11, 10, 11, 10, 11, 10, 11},
+  {12, 11, 12, 11, 12, 11, 12, 11, 12, 11, 12, 11, 12, 11, 12, 11},
+  {13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13, 13},
+  {14, 14, 15, 15, 14, 14, 15, 15, 14, 14, 15, 15, 14, 14, 15, 15},
+  {16, 16, 17, 17, 16, 16, 17, 17, 16, 16, 17, 17, 16, 16, 17, 17},
+  {18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18},
+  {19, 19, 15, 15, 19, 19, 15, 15, 19, 19, 15, 15, 19, 19, 15, 15},
+  {20, 20, 17, 17, 20, 20, 17, 17, 20, 20, 17, 17, 20, 20, 17, 17},
+  {21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21, 21},
+  {22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22},
+  {23, 24, 25, 26, 23, 24, 25, 26, 23, 24, 25, 26, 23, 24, 25, 26},
+  {27, 28, 27, 28, 27, 28, 27, 28, 27, 28, 27, 28, 27, 28, 27, 28},
+  {29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29, 29},
+  {30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30},
+  {31, 31, 32, 32, 31, 31, 32, 32, 31, 31, 32, 32, 31, 31, 32, 32},
+  {33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33, 33},
+  {34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34, 34},
+  {35, 36, 35, 36, 35, 36, 35, 36, 35, 36, 35, 36, 35, 36, 35, 36},
+  {37, 36, 37, 36, 37, 36, 37, 36, 37, 36, 37, 36, 37, 36, 37, 36},
+  {38, 39, 38, 39, 38, 39, 38, 39, 38, 39, 38, 39, 38, 39, 38, 39},
+  {40, 39, 40, 39, 40, 39, 40, 39, 40, 39, 40, 39, 40, 39, 40, 39},
+  {41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41, 41},
+  {42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42},
+  {43, 44, 45, 46, 43, 44, 45, 46, 43, 44, 45, 46, 43, 44, 45, 46},
+  {47, 48, 49, 50, 47, 48, 49, 50, 47, 48, 49, 50, 47, 48, 49, 50},
+  {51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51, 51},
+  {52, 52, 52, 52, 52, 52, 52, 52, 52, 52, 52, 52, 52, 52, 52, 52},
+  {53, 53, 54, 54, 53, 53, 54, 54, 53, 53, 54, 54, 53, 53, 54, 54},
+  {55, 56, 57, 58, 55, 56, 57, 58, 55, 56, 57, 58, 55, 56, 57, 58},
+  {59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59, 59},
+  {60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60},
+  {61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61, 61},
+  {62, 62, 62, 62, 62, 62, 62, 62, 62, 62, 62, 62, 62, 62, 62, 62},
+  {63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63, 63},
+  {64, 64, 64, 64, 65, 65, 65, 65, 64, 64, 64, 64, 65, 65, 65, 65},
+  {66, 66, 66, 66, 67, 67, 67, 67, 66, 66, 66, 66, 67, 67, 67, 67},
+  {68, 69, 68, 69, 70, 71, 70, 71, 68, 69, 68, 69, 70, 71, 70, 71},
+  {72, 73, 72, 73, 72, 73, 72, 73, 72, 73, 72, 73, 72, 73, 72, 73},
+  {74, 75, 74, 75, 76, 77, 76, 77, 74, 75, 74, 75, 76, 77, 76, 77},
+  {78, 79, 78, 79, 80, 81, 80, 81, 78, 79, 78, 79, 80, 81, 80, 81},
+  {82, 82, 82, 82, 82, 82, 82, 82, 83, 83, 83, 83, 83, 83, 83, 83},
+  {84, 84, 85, 85, 84, 84, 85, 85, 86, 86, 87, 87, 86, 86, 87, 87},
+  {88, 88, 89, 89, 88, 88, 89, 89, 90, 90, 91, 91, 90, 90, 91, 91},
+  {92, 92, 92, 92, 92, 92, 92, 92, 93, 93, 93, 93, 93, 93, 93, 93},
+  {94, 94, 95, 95, 94, 94, 95, 95, 94, 94, 95, 95, 94, 94, 95, 95},
+  {96, 96, 97, 97, 96, 96, 97, 97, 98, 98, 99, 99, 98, 98, 99, 99},
+  {100, 100, 100, 100, 101, 101, 101, 101, 102, 102, 102, 102, 103, 103, 103, 103},
+  {104, 104, 104, 104, 105, 105, 105, 105, 106, 106, 106, 106, 107, 107, 107, 107},
+  {108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123},
+  {124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139},
+  {140, 140, 140, 140, 141, 141, 141, 141, 142, 142, 142, 142, 143, 143, 143, 143},
+  {144, 144, 144, 144, 145, 145, 145, 145, 146, 146, 146, 146, 147, 147, 147, 147},
+  {148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163},
+  {164, 165, 166, 167, 164, 165, 166, 167, 164, 165, 166, 167, 164, 165, 166, 167},
+  {168, 168, 168, 168, 168, 168, 168, 168, 168, 168, 168, 168, 168, 168, 168, 168},
+  {169, 169, 169, 169, 169, 169, 169, 169, 169, 169, 169, 169, 169, 169, 169, 169},
+  {170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170, 170},
+  {171, 171, 171, 171, 171, 171, 171, 171, 171, 171, 171, 171, 171, 171, 171, 171},
+  {172, 172, 172, 172, 172, 172, 172, 172, 172, 172, 172, 172, 172, 172, 172, 172},
+  {173, 173, 173, 173, 65, 65, 65, 65, 173, 173, 173, 173, 65, 65, 65, 65},
+  {174, 174, 174, 174, 67, 67, 67, 67, 174, 174, 174, 174, 67, 67, 67, 67},
+  {175, 175, 175, 175, 176, 176, 176, 176, 175, 175, 175, 175, 176, 176, 176, 176},
+  {177, 177, 177, 177, 178, 178, 178, 178, 177, 177, 177, 177, 178, 178, 178, 178},
+  {179, 180, 179, 180, 181, 182, 181, 182, 179, 180, 179, 180, 181, 182, 181, 182},
+  {183, 183, 183, 183, 183, 183, 183, 183, 184, 184, 184, 184, 184, 184, 184, 184},
+  {185, 185, 186, 186, 185, 185, 186, 186, 187, 187, 188, 188, 187, 187, 188, 188},
+  {189, 189, 190, 190, 189, 189, 190, 190, 191, 191, 192, 192, 191, 191, 192, 192},
+  {193, 193, 193, 193, 193, 193, 193, 193, 194, 194, 194, 194, 194, 194, 194, 194},
+  {195, 195, 196, 196, 195, 195, 196, 196, 195, 195, 196, 196, 195, 195, 196, 196},
+  {197, 197, 198, 198, 197, 197, 198, 198, 197, 197, 198, 198, 197, 197, 198, 198},
+  {199, 199, 199, 199, 200, 200, 200, 200, 199, 199, 199, 199, 200, 200, 200, 200},
+  {201, 201, 201, 201, 202, 202, 202, 202, 203, 203, 203, 203, 204, 204, 204, 204},
+  {205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220},
+  {221, 222, 221, 222, 223, 224, 223, 224, 221, 222, 221, 222, 223, 224, 223, 224},
+  {225, 225, 225, 225, 226, 226, 226, 226, 225, 225, 225, 225, 226, 226, 226, 226},
+  {227, 227, 227, 227, 228, 228, 228, 228, 227, 227, 227, 227, 228, 228, 228, 228},
+  {229, 229, 230, 230, 231, 231, 232, 232, 229, 229, 230, 230, 231, 231, 232, 232},
+  {233, 234, 235, 236, 237, 238, 239, 240, 233, 234, 235, 236, 237, 238, 239, 240},
+  {241, 241, 241, 241, 241, 241, 241, 241, 241, 241, 241, 241, 241, 241, 241, 241},
+  {242, 242, 243, 243, 242, 242, 243, 243, 242, 242, 243, 243, 242, 242, 243, 243},
+  {244, 244, 245, 245, 244, 244, 245, 245, 244, 244, 245, 245, 244, 244, 245, 245},
+  {246, 246, 246, 246, 246, 246, 246, 246, 246, 246, 246, 246, 246, 246, 246, 246},
+  {247, 247, 243, 243, 247, 247, 243, 243, 247, 247, 243, 243, 247, 247, 243, 243},
+  {248, 248, 245, 245, 248, 248, 245, 245, 248, 248, 245, 245, 248, 248, 245, 245},
+  {249, 249, 249, 249, 249, 249, 249, 249, 249, 249, 249, 249, 249, 249, 249, 249},
+  {250, 250, 250, 250, 250, 250, 250, 250, 250, 250, 250, 250, 250, 250, 250, 250},
+  {251, 252, 253, 254, 251, 252, 253, 254, 251, 252, 253, 254, 251, 252, 253, 254},
+  {255, 256, 255, 256, 255, 256, 255, 256, 255, 256, 255, 256, 255, 256, 255, 256},
+  {257, 257, 257, 257, 257, 257, 257, 257, 257, 257, 257, 257, 257, 257, 257, 257},
+  {258, 258, 258, 258, 258, 258, 258, 258, 258, 258, 258, 258, 258, 258, 258, 258},
+  {259, 260, 261, 262, 259, 260, 261, 262, 259, 260, 261, 262, 259, 260, 261, 262},
+  {263, 264, 265, 266, 263, 264, 265, 266, 263, 264, 265, 266, 263, 264, 265, 266},
+  {267, 267, 267, 267, 267, 267, 267, 267, 267, 267, 267, 267, 267, 267, 267, 267},
+  {268, 268, 268, 268, 268, 268, 268, 268, 268, 268, 268, 268, 268, 268, 268, 268},
+  {269, 270, 271, 272, 269, 270, 271, 272, 269, 270, 271, 272, 269, 270, 271, 272},
+  {273, 274, 273, 274, 273, 274, 273, 274, 273, 274, 273, 274, 273, 274, 273, 274},
+  {275, 275, 275, 275, 275, 275, 275, 275, 275, 275, 275, 275, 275, 275, 275, 275},
+  {276, 276, 276, 276, 276, 276, 276, 276, 276, 276, 276, 276, 276, 276, 276, 276},
+  {277, 277, 278, 278, 277, 277, 278, 278, 277, 277, 278, 278, 277, 277, 278, 278},
+  {279, 280, 281, 272, 279, 280, 281, 272, 279, 280, 281, 272, 279, 280, 281, 272},
+  {282, 282, 282, 282, 282, 282, 282, 282, 282, 282, 282, 282, 282, 282, 282, 282},
+  {283, 283, 283, 283, 283, 283, 283, 283, 283, 283, 283, 283, 283, 283, 283, 283},
+  {284, 284, 284, 284, 284, 284, 284, 284, 284, 284, 284, 284, 284, 284, 284, 284},
+  {285, 285, 285, 285, 285, 285, 285, 285, 285, 285, 285, 285, 285, 285, 285, 285},
+  {286, 286, 286, 286, 286, 286, 286, 286, 286, 286, 286, 286, 286, 286, 286, 286},
+  {287, 287, 287, 287, 288, 288, 288, 288, 287, 287, 287, 287, 288, 288, 288, 288},
+  {289, 289, 289, 289, 290, 290, 290, 290, 289, 289, 289, 289, 290, 290, 290, 290},
+  {291, 292, 291, 292, 293, 294, 293, 294, 291, 292, 291, 292, 293, 294, 293, 294},
+  {295, 296, 295, 296, 295, 296, 295, 296, 295, 296, 295, 296, 295, 296, 295, 296},
+  {297, 298, 297, 298, 299, 300, 299, 300, 297, 298, 297, 298, 299, 300, 299, 300},
+  {301, 302, 301, 302, 301, 302, 301, 302, 301, 302, 301, 302, 301, 302, 301, 302},
+  {303, 303, 303, 303, 303, 303, 303, 303, 83, 83, 83, 83, 83, 83, 83, 83},
+  {304, 304, 304, 304, 304, 304, 304, 304, 305, 305, 305, 305, 305, 305, 305, 305},
+  {306, 306, 306, 306, 306, 306, 306, 306, 307, 307, 307, 307, 307, 307, 307, 307},
+  {308, 308, 308, 308, 308, 308, 308, 308, 93, 93, 93, 93, 93, 93, 93, 93},
+  {309, 309, 310, 310, 309, 309, 310, 310, 311, 311, 312, 312, 311, 311, 312, 312},
+  {313, 313, 313, 313, 313, 313, 313, 313, 314, 314, 314, 314, 314, 314, 314, 314},
+  {315, 315, 315, 315, 315, 315, 315, 315, 316, 316, 316, 316, 316, 316, 316, 316},
+  {317, 318, 319, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329, 330, 331, 332},
+  {333, 334, 333, 334, 333, 334, 333, 334, 335, 336, 335, 336, 335, 336, 335, 336},
+  {337, 337, 337, 337, 338, 338, 338, 338, 339, 339, 339, 339, 340, 340, 340, 340},
+  {341, 341, 341, 341, 341, 341, 341, 341, 342, 342, 342, 342, 342, 342, 342, 342},
+  {343, 343, 344, 344, 343, 343, 344, 344, 345, 345, 346, 346, 345, 345, 346, 346},
+  {347, 348, 349, 350, 347, 348, 349, 350, 351, 352, 353, 354, 351, 352, 353, 354},
+  {355, 355, 355, 355, 355, 355, 355, 355, 355, 355, 355, 355, 355, 355, 355, 355},
+  {356, 356, 356, 356, 356, 356, 356, 356, 356, 356, 356, 356, 356, 356, 356, 356},
+  {357, 357, 357, 357, 357, 357, 357, 357, 357, 357, 357, 357, 357, 357, 357, 357},
+  {358, 358, 358, 358, 358, 358, 358, 358, 358, 358, 358, 358, 358, 358, 358, 358},
+  {359, 359, 359, 359, 359, 359, 359, 359, 359, 359, 359, 359, 359, 359, 359, 359},
+  {360, 360, 360, 360, 288, 288, 288, 288, 360, 360, 360, 360, 288, 288, 288, 288},
+  {361, 361, 361, 361, 290, 290, 290, 290, 361, 361, 361, 361, 290, 290, 290, 290},
+  {362, 363, 362, 363, 364, 365, 364, 365, 362, 363, 362, 363, 364, 365, 364, 365},
+  {366, 367, 366, 367, 368, 369, 368, 369, 366, 367, 366, 367, 368, 369, 368, 369},
+  {370, 370, 370, 370, 371, 371, 371, 371, 370, 370, 370, 370, 371, 371, 371, 371},
+  {372, 373, 372, 373, 374, 300, 374, 300, 372, 373, 372, 373, 374, 300, 374, 300},
+  {375, 375, 375, 375, 375, 375, 375, 375, 184, 184, 184, 184, 184, 184, 184, 184},
+  {376, 376, 377, 377, 376, 376, 377, 377, 378, 378, 379, 379, 378, 378, 379, 379},
+  {380, 380, 380, 380, 380, 380, 380, 380, 381, 381, 381, 381, 381, 381, 381, 381},
+  {382, 382, 382, 382, 382, 382, 382, 382, 194, 194, 194, 194, 194, 194, 194, 194},
+  {383, 383, 384, 384, 383, 383, 384, 384, 385, 385, 386, 386, 385, 385, 386, 386},
+  {387, 387, 388, 388, 387, 387, 388, 388, 389, 389, 192, 192, 389, 389, 192, 192},
+  {390, 390, 390, 390, 391, 391, 391, 391, 392, 392, 392, 392, 393, 393, 393, 393},
+  {394, 394, 394, 394, 395, 395, 395, 395, 396, 396, 396, 396, 397, 397, 397, 397},
+  {398, 399, 398, 399, 400, 401, 400, 401, 402, 403, 402, 403, 404, 405, 404, 405},
+  {406, 406, 406, 406, 407, 407, 407, 407, 408, 408, 408, 408, 409, 409, 409, 409},
+  {410, 410, 410, 410, 411, 411, 411, 411, 412, 412, 412, 412, 147, 147, 147, 147},
+  {413, 413, 414, 414, 415, 415, 416, 416, 417, 417, 418, 418, 419, 419, 420, 420},
+  {421, 422, 423, 424, 425, 426, 427, 324, 428, 429, 430, 216, 431, 161, 138, 123},
+};
+
+static const uint8_t hq3x_pattern_maps[256] = {
+    0,   0,   1,   2,   0,   0,   3,   4,    5,   6,   7,   8,   5,   6,   9,  10,
+   11,  11,  12,  13,  14,  14,  15,  16,   17,  18,  19,  20,  21,  22,  23,  19,
+    0,   0,   1,   2,   0,   0,   3,   4,   24,  25,  26,  27,  24,  25,  28,  29,
+   11,  11,  12,  13,  14,  14,  15,  16,   30,  31,  32,  33,  34,  35,  36,  37,
+   38,  38,  39,  40,  38,  38,  41,  42,   43,  44,  45,  46,  43,  44,  47,  48,
+   49,  49,  50,  51,  52,  52,  53,  54,   55,  56,  57,  58,  59,  60,  61,  62,
+   63,  63,  64,  65,  63,  63,  66,  67,   68,  69,  70,  45,  68,  69,  71,  72,
+   73,  73,  74,  75,  76,  76,  77,  78,   79,  80,  81,  82,  83,  84,  85,  86,
+    0,   0,   1,   2,   0,   0,   3,   4,    5,   6,   7,   8,   5,   6,   9,  10,
+   87,  87,  88,  89,  90,  90,  91,  92,   93,  94,  95,  96,  97,  98,  99, 100,
+    0,   0,   1,   2,   0,   0,   3,   4,   24,  25,  26,  27,  24,  25,  28,  29,
+   87,  87,  88,  89,  90,  90,  91,  92,  101, 102, 103, 104, 105, 106, 107, 108,
+  109, 109, 110, 111, 109, 109, 112, 113,  114, 115, 116, 117, 114, 115, 118, 119,
+  120, 120, 121, 122, 123, 123,  50, 124,  125, 126, 127, 128, 129, 130, 131, 132,
+  133, 133, 134, 135, 133, 133, 136, 137,  138, 139, 140, 141, 138, 139, 142, 143,
+  144, 144, 145, 146, 147, 147, 148, 149,   55, 150, 151, 152, 153, 154, 155, 156,
+};
+
+struct hq3x_recipe {
+  uint8_t a, b, c, wa, wb, wc, shift;
+};
+
+static const struct hq3x_recipe hq3x_recipes[] = {
+    {5, 1, 5, 3, 1, 0, 2}, {5, 2, 5, 3, 1, 0, 2}, {5, 4, 5, 3, 1, 0, 2},
+    {5, 4, 2, 2, 1, 1, 2}, {5, 4, 2, 2, 7, 7, 4}, {4, 2, 5, 1, 1, 0, 1},
+    {5, 5, 5, 1, 0, 0, 0}, {5, 2, 5, 7, 1, 0, 3}, {2, 5, 5, 3, 1, 0, 2},
+    {5, 3, 5, 3, 1, 0, 2}, {5, 6, 5, 3, 1, 0, 2}, {5, 2, 6, 2, 1, 1, 2},
+    {5, 2, 6, 2, 7, 7, 4}, {2, 6, 5, 1, 1, 0, 1}, {5, 4, 5, 7, 1, 0, 3},
+    {4, 5, 5, 3, 1, 0, 2}, {5, 6, 5, 7, 1, 0, 3}, {6, 5, 5, 3, 1, 0, 2},
+    {5, 7, 5, 3, 1, 0, 2}, {5, 8, 5, 3, 1, 0, 2}, {5, 8, 4, 2, 1, 1, 2},
+    {5, 8, 4, 2, 7, 7, 4}, {8, 4, 5, 1, 1, 0, 1}, {5, 8, 5, 7, 1, 0, 3},
+    {8, 5, 5, 3, 1, 0, 2}, {5, 9, 5, 3, 1, 0, 2}, {5, 6, 8, 2, 1, 1, 2},
+    {5, 6, 8, 2, 7, 7, 4}, {6, 8, 5, 1, 1, 0, 1},
+};
+
+static uint32_t hq3x_yuv(uint32_t p) {
+  uint32_t r = p >> 24, g = (p >> 16) & 0xffu, b = (p >> 8) & 0xffu;
+  uint32_t y = (uint32_t)(0.299 * r + 0.587 * g + 0.114 * b);
+  uint32_t u = (uint32_t)(-0.169 * r - 0.331 * g + 0.5 * b) + 128;
+  uint32_t v = (uint32_t)(0.5 * r - 0.419 * g - 0.081 * b) + 128;
+  return y << 16 | u << 8 | v;
+}
+
+static bool hq3x_yuv_diff(uint32_t a, uint32_t b) {
+  return abs((int)(a & 0xff0000u) - (int)(b & 0xff0000u)) > 0x300000 ||
+         abs((int)(a & 0xff00u) - (int)(b & 0xff00u)) > 0x700 ||
+         abs((int)(a & 0xffu) - (int)(b & 0xffu)) > 6;
+}
+
+static bool hq3x_diff(const uint32_t *w, const uint32_t *yuv, unsigned a, unsigned b) {
+  return w[a] != w[b] && hq3x_yuv_diff(yuv[a], yuv[b]);
+}
+
+static uint32_t hq3x_interpolate(unsigned op, const uint32_t *w) {
+  const struct hq3x_recipe r = hq3x_recipes[op];
+  uint32_t result = w[5] & 0xffu;
+  for (unsigned channel = 0; channel < 3; channel++) {
+    unsigned shift = 24 - channel * 8;
+    uint32_t sum = ((w[r.a] >> shift) & 0xffu) * r.wa + ((w[r.b] >> shift) & 0xffu) * r.wb +
+                   ((w[r.c] >> shift) & 0xffu) * r.wc;
+    result |= (sum >> r.shift) << shift;
+  }
+  return result;
+}
+
+static void render_hq3x(uint8_t *dst, const uint8_t *src, size_t src_stride, size_t sw, size_t sh) {
+  size_t dst_stride = sw * 3 * 4;
+  for (size_t y = 0; y < sh; y++)
+    for (size_t x = 0; x < sw; x++) {
+      ptrdiff_t px = (ptrdiff_t)x, py = (ptrdiff_t)y;
+      uint32_t w[10], yuv[10];
+      w[1] = fetch(src, src_stride, sw, sh, px - 1, py - 1);
+      w[2] = fetch(src, src_stride, sw, sh, px, py - 1);
+      w[3] = fetch(src, src_stride, sw, sh, px + 1, py - 1);
+      w[4] = fetch(src, src_stride, sw, sh, px - 1, py);
+      w[5] = fetch(src, src_stride, sw, sh, px, py);
+      w[6] = fetch(src, src_stride, sw, sh, px + 1, py);
+      w[7] = fetch(src, src_stride, sw, sh, px - 1, py + 1);
+      w[8] = fetch(src, src_stride, sw, sh, px, py + 1);
+      w[9] = fetch(src, src_stride, sw, sh, px + 1, py + 1);
+      for (unsigned i = 1; i <= 9; i++)
+        yuv[i] = hq3x_yuv(w[i]);
+      unsigned pattern = 0, flag = 1;
+      for (unsigned i = 1; i <= 9; i++) {
+        if (i == 5)
+          continue;
+        if (hq3x_diff(w, yuv, 5, i))
+          pattern |= flag;
+        flag <<= 1;
+      }
+      unsigned same = (!hq3x_diff(w, yuv, 4, 2)) | (!hq3x_diff(w, yuv, 2, 6) << 1) |
+                      (!hq3x_diff(w, yuv, 8, 4) << 2) | (!hq3x_diff(w, yuv, 6, 8) << 3);
+      uint16_t row_index = hq3x_cross_maps[hq3x_pattern_maps[pattern]][same];
+      uint64_t row = hq3x_rows[row_index];
+      for (unsigned sub = 0; sub < 9; sub++) {
+        unsigned op = (row >> (sub * 5)) & 31u;
+        uint32_t p = hq3x_interpolate(op, w);
+        store_rgba(dst + (y * 3 + sub / 3) * dst_stride + (x * 3 + sub % 3) * 4, p);
+      }
+    }
+}
+
 static uint8_t sample_game_alpha(const uint8_t *src, size_t stride, size_t w, size_t h, float u, float v,
                                  bool picture) {
   if (picture)
@@ -1411,6 +1920,14 @@ process_extended(struct pocket_display_shader *s, const void *src, size_t sw, si
     valid = frame_layout(smooth_w, smooth_h, &stride, &bytes);
   } else if (smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX)
     valid = scaled_size(sw, sh, 3, &smooth_w, &smooth_h) && src_bytes <= SIZE_MAX / 4;
+  else if (smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_SHARP_BILINEAR ||
+           smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_CAS) {
+    smooth_w = prescaled ? whole_w : dw;
+    smooth_h = prescaled ? whole_h : dh;
+    size_t stride, bytes;
+    valid = frame_layout(smooth_w, smooth_h, &stride, &bytes);
+  } else if (smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X)
+    valid = scaled_size(sw, sh, 3, &smooth_w, &smooth_h);
   size_t unlit_w = prescaled ? whole_w : dw, unlit_h = prescaled ? whole_h : dh;
   size_t check_stride, check_bytes;
   if (!valid || !frame_layout(unlit_w, unlit_h, &check_stride, &check_bytes) ||
@@ -1431,7 +1948,10 @@ process_extended(struct pocket_display_shader *s, const void *src, size_t sw, si
   if (smoothing != POCKET_DISPLAY_SHADER_SMOOTHING_OFF) {
     bool smoothed = false;
     if (s->smoothing_callback && (smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_XBRZ ||
-                                  smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX)) {
+                                  smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX ||
+                                  smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_SHARP_BILINEAR ||
+                                  smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_CAS ||
+                                  smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X)) {
       struct pocket_display_shader_frame accelerated = {0};
       if (s->smoothing_callback(s->smoothing_context, smoothing, input, sw, sh, input_stride, smooth_w, smooth_h,
                                 &accelerated) &&
@@ -1452,8 +1972,16 @@ process_extended(struct pocket_display_shader *s, const void *src, size_t sw, si
         render_xbr(work, smooth_w, smooth_h, input, input_stride, sw, sh);
       else if (smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_XBRZ)
         render_xbrz(work, smooth_w, smooth_h, input, input_stride, sw, sh);
-      else if (!render_scalefx(s, work, input, input_stride, sw, sh))
-        return POCKET_DISPLAY_SHADER_NO_MEMORY;
+      else if (smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX) {
+        if (!render_scalefx(s, work, input, input_stride, sw, sh))
+          return POCKET_DISPLAY_SHADER_NO_MEMORY;
+      } else if (smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_SHARP_BILINEAR)
+        render_sharp_bilinear(work, smooth_w, smooth_h, input, input_stride, sw, sh);
+      else if (smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_CAS) {
+        if (!render_cas(s, work, smooth_w, smooth_h, input, input_stride, sw, sh))
+          return POCKET_DISPLAY_SHADER_NO_MEMORY;
+      } else
+        render_hq3x(work, input, input_stride, sw, sh);
       input = work;
       input_stride = smooth_w * 4;
     }

@@ -6,8 +6,18 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent
 SOURCE = (ROOT / 'main.c').read_text()
+CPU_SOURCE = (ROOT / 'display_shader.c').read_text()
+GL_SOURCE = (ROOT / 'display_gl.c').read_text()
+GL_SHADER_SOURCE = (ROOT / 'display_gl_shaders.c').read_text()
+NOTICE = (ROOT.parent / 'NOTICE').read_text()
+CAS_LICENSE = (ROOT.parent / 'third_party/licenses/AMD-FidelityFX-CAS-MIT.txt').read_text()
+HQX_LICENSE = (ROOT.parent / 'third_party/licenses/hqx-LGPL-2.1.txt').read_text()
+PACKAGE_SOURCE = (ROOT / 'package.py').read_text()
+GL_INTEGRATION_SOURCE = (ROOT / 'test_display_gl_integration.c').read_text()
+GPU_HOST_SOURCE = (ROOT / 'test_display_gpu_host.py').read_text()
 INPUT_SOURCE = (ROOT / 'host_input.c').read_text()
 HOST_CMAKE = (ROOT / 'CMakeLists.txt').read_text()
+WINDOWS_CMAKE = (ROOT.parent / 'windows/CMakeLists.txt').read_text()
 LINUX_WORKFLOW = (ROOT.parent / '.github/workflows/linux.yml').read_text()
 
 
@@ -32,6 +42,18 @@ def test_source_contract():
     assert 'pocket_display_shader_set_smoothing_callback(displayShader, displayGPU ? display_gpu_smooth : NULL' in SOURCE
     assert 'pocket_display_gl_destroy(displayGPU);' in SOURCE
     assert 'display_gpu_attach(config);' in SOURCE
+    assert '{"OFF", "SCALE2X", "XBR", "XBRZ", "SCALEFX",\n                                               "SHARP-BIL.", "CAS", "HQ3X"}' in SOURCE
+    assert 'v <= POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X' in SOURCE
+    assert SOURCE.count('POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X + 1') == 3
+    assert 'POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX + 1' not in SOURCE
+    gpu_attach = section('static void display_gpu_attach', 'static void display_shader_cleanup')
+    for smoothing, gl_mode in (('XBRZ', 'XBRZ'), ('SCALEFX', 'SCALEFX'), ('SHARP_BILINEAR', 'SHARP_BILINEAR'),
+                               ('CAS', 'CAS'), ('HQ3X', 'HQ3X')):
+        assert f'case POCKET_DISPLAY_SHADER_SMOOTHING_{smoothing}:' in gpu_attach
+        assert f'mode = POCKET_DISPLAY_GL_{gl_mode};' in gpu_attach
+    assert 'if (!opt_in || strcmp(opt_in, "1"))' in gpu_attach
+    for source in (HOST_CMAKE, WINDOWS_CMAKE):
+        assert 'display_shader.c' in source and 'display_gl.c' in source and 'display_gl_shaders.c' in source
     assert 'if (displayShader || displayGPU || displayTexture || displayInput)' in SOURCE
     assert 'e.type == SDL_WINDOWEVENT && window && e.window.windowID != SDL_GetWindowID(window)' in SOURCE
     for target in ('linux-display-gl-test', 'linux-display-gl-integration-test'):
@@ -110,6 +132,59 @@ def test_source_contract():
     assert 'DS INTERNAL' not in SOURCE and 'DS RESOLUTION' not in SOURCE
 
 
+def test_new_smoothing_source_policy():
+    renderers = {
+        'SHARP_BILINEAR': 'render_sharp_bilinear',
+        'CAS': 'render_cas',
+        'HQ3X': 'render_hq3x',
+    }
+    shaders = {
+        'SHARP_BILINEAR': ('pocket_display_gl_sharp_bilinear_shader',),
+        'CAS': ('pocket_display_gl_cas_shader',),
+        'HQ3X': ('pocket_display_gl_hq3x_pass0_shader', 'pocket_display_gl_hq3x_pass1_shader',
+                 'pocket_display_gl_hq3x_lut_indices'),
+    }
+    dispatch = CPU_SOURCE[CPU_SOURCE.rindex('if (smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_SCALE2X'):]
+    for mode, renderer in renderers.items():
+        smoothing = f'POCKET_DISPLAY_SHADER_SMOOTHING_{mode}'
+        if mode == 'HQ3X':
+            assert f'}} else\n        {renderer}(work, input, input_stride, sw, sh);' in dispatch, \
+                'the final validated smoothing value must be HQ3X'
+        else:
+            branch = dispatch.index(f'else if (smoothing == {smoothing})')
+            assert renderer in dispatch[branch:branch + 200], f'{mode} lacks its CPU dispatch'
+        assert f'gl->mode == POCKET_DISPLAY_GL_{mode}' in GL_SOURCE, f'{mode} lacks its real GL path'
+        for shader in shaders[mode]:
+            assert shader in GL_SHADER_SOURCE and shader in GL_SOURCE, f'{mode} shader/LUT is not wired'
+        assert smoothing in section('static void display_gpu_attach', 'static void display_shader_cleanup')
+    for attribution in ('Themaister', 'public-domain', 'FidelityFX CAS', 'Advanced Micro Devices',
+                        'Maxim Stepin', 'Cameron Zemek', 'Jules Blok', 'LGPL-2.1-or-later'):
+        assert attribution in CPU_SOURCE + GL_SHADER_SOURCE, f'missing smoothing attribution: {attribution}'
+    assert 'hqx/resources/hq3x.png' in GL_SHADER_SOURCE
+    assert 'd83f491caf19255426749e1b7b91be3fe4910bada78c541523835602085d948d' in GL_SHADER_SOURCE
+    for notice in ('SHARP-BILINEAR by Themaister', 'Advanced Micro Devices', 'HQ3X',
+                   'a1c7d415f4bb7b947c4c2e47faf220b0148f4bac'):
+        assert notice in NOTICE, f'missing packaged NOTICE entry: {notice}'
+    assert 'Permission is hereby granted' in CAS_LICENSE and 'Advanced Micro Devices' in CAS_LICENSE
+    assert 'GNU LESSER GENERAL PUBLIC LICENSE' in HQX_LICENSE and 'Version 2.1, February 1999' in HQX_LICENSE
+    assert 'under section 3 of LGPL 2.1' in HQX_LICENSE and 'apply GNU GPL version 3' in HQX_LICENSE
+    assert 'not a GPL-2.0-only combination' in HQX_LICENSE and 'Jules Blok' in NOTICE
+    assert 'smoothing <= POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X' in GL_INTEGRATION_SOURCE
+    assert "(7, 'HQ3X')" in GPU_HOST_SOURCE and '{3: 1, 5: 1, 6: 2, 7: 1}' in GPU_HOST_SOURCE
+    for relative in ('README.md', 'generate_hq3x_lut.py', 'upstream/grom/src/hq3x.c',
+                     'upstream/grom/src/common.h', 'upstream/grom/src/init.c', 'upstream/grom/src/hqx.h',
+                     'upstream/libretro/hqx/shader-files/hqx-pass1.glsl',
+                     'upstream/libretro/hqx/shader-files/hqx-pass2.glsl',
+                     'upstream/libretro/hqx/resources/hq3x.png'):
+        assert (ROOT.parent / 'third_party/hqx' / relative).is_file(), relative
+    subprocess.run([os.environ.get('PYTHON', 'python3'), str(ROOT.parent / 'third_party/hqx/generate_hq3x_lut.py'),
+                    '--check'], check=True)
+    for license_name in ('AMD-FidelityFX-CAS-MIT.txt', 'hqx-LGPL-2.1.txt', 'libretro-shaders.txt'):
+        assert license_name in PACKAGE_SOURCE
+    assert "licenses/'hqx'" in PACKAGE_SOURCE
+    print('PASS appended smoothing CPU dispatches, all-mode real GL paths, exact LUT/source, license election and package provenance')
+
+
 def compile_main_syntax():
     project = ROOT.parent
     with tempfile.TemporaryDirectory(prefix='pd-main-syntax-') as temporary:
@@ -143,11 +218,25 @@ def compile_main_host_tests():
 
 def compile_helper_tests():
     helpers = (section('static bool display_config_equal', 'static bool display_legacy_lcd') +
-               section('static bool display_dimensions', 'static bool display_gpu_smooth'))
+               section('static bool display_dimensions', 'static const char *display_gpu_smoothing_name'))
     harness = r'''
 #include "display_shader.h"
+#include "display_gl.h"
 #include <assert.h>
 #include <stdio.h>
+
+_Static_assert(POCKET_DISPLAY_SHADER_SMOOTHING_OFF == 0, "existing smoothing values must not move");
+_Static_assert(POCKET_DISPLAY_SHADER_SMOOTHING_SCALE2X == 1, "existing smoothing values must not move");
+_Static_assert(POCKET_DISPLAY_SHADER_SMOOTHING_XBR == 2, "existing smoothing values must not move");
+_Static_assert(POCKET_DISPLAY_SHADER_SMOOTHING_XBRZ == 3, "existing smoothing values must not move");
+_Static_assert(POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX == 4, "existing smoothing values must not move");
+_Static_assert(POCKET_DISPLAY_SHADER_SMOOTHING_SHARP_BILINEAR == 5, "SHARP_BILINEAR is appended");
+_Static_assert(POCKET_DISPLAY_SHADER_SMOOTHING_CAS == 6, "CAS is appended");
+_Static_assert(POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X == 7, "HQ3X is appended");
+_Static_assert(POCKET_DISPLAY_GL_OFF == 0 && POCKET_DISPLAY_GL_XBRZ == 1 && POCKET_DISPLAY_GL_SCALEFX == 2,
+               "existing GL mode values must not move");
+_Static_assert(POCKET_DISPLAY_GL_SHARP_BILINEAR == 3 && POCKET_DISPLAY_GL_CAS == 4 && POCKET_DISPLAY_GL_HQ3X == 5,
+               "new GL modes are appended");
 
 static void expect_size(struct pocket_display_shader_config_ex config, int sw, int sh, int dw, int dh,
                         int expected_w, int expected_h) {
@@ -186,6 +275,17 @@ int main(void) {
   expect_size(config, 240, 160, 377, 251, 480, 320);
   config.smoothing = POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX;
   expect_size(config, 240, 160, 377, 251, 720, 480);
+  config.smoothing = POCKET_DISPLAY_SHADER_SMOOTHING_SHARP_BILINEAR;
+  expect_size(config, 240, 160, 1620, 1080, 720, 480);
+  expect_size(config, 240, 160, 500, 320, 480, 320);
+  expect_size(config, 240, 160, 377, 251, 240, 160);
+  config.smoothing = POCKET_DISPLAY_SHADER_SMOOTHING_CAS;
+  expect_size(config, 240, 160, 1620, 1080, 720, 480);
+  expect_size(config, 240, 160, 500, 320, 480, 320);
+  expect_size(config, 240, 160, 377, 251, 240, 160);
+  config.smoothing = POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X;
+  expect_size(config, 240, 160, 1620, 1080, 720, 480);
+  expect_size(config, 240, 160, 377, 251, 720, 480);
   config.smoothing = POCKET_DISPLAY_SHADER_SMOOTHING_OFF;
   config.mode = POCKET_DISPLAY_SHADER_SCANLINES;
   expect_size(config, 240, 160, 1920, 1080, 480, 320);
@@ -204,7 +304,12 @@ int main(void) {
   assert(!display_dimensions(config, 240, 160, 480, 320, NULL, &h));
   config.smoothing = POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX;
   assert(!display_dimensions(config, POCKET_DISPLAY_SHADER_MAX_DIMENSION, 1, 1, 1, &w, &h));
-  puts("PASS all-pass recreation keys and bounded 1x/2x/3x integer/fractional host filter sizes");
+  config.smoothing = POCKET_DISPLAY_SHADER_SMOOTHING_HQ3X;
+  assert(!display_dimensions(config, POCKET_DISPLAY_SHADER_MAX_DIMENSION, 1, 1, 1, &w, &h));
+  config.smoothing = POCKET_DISPLAY_SHADER_SMOOTHING_SHARP_BILINEAR;
+  assert(!display_dimensions(config, POCKET_DISPLAY_SHADER_MAX_DIMENSION, 1, POCKET_DISPLAY_SHADER_MAX_DIMENSION * 3,
+                             POCKET_DISPLAY_SHADER_MAX_DIMENSION * 3, &w, &h));
+  puts("PASS appended enum values and bounded sharp/CAS 1x-3x plus fixed-HQ3X host filter sizes");
   return 0;
 }
 '''
@@ -219,6 +324,7 @@ int main(void) {
 
 if __name__ == '__main__':
     test_source_contract()
+    test_new_smoothing_source_policy()
     compile_main_syntax()
     compile_main_host_tests()
     compile_helper_tests()

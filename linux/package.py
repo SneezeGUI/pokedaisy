@@ -65,6 +65,14 @@ licenses=dest/'licenses';licenses.mkdir()
 for path,license_name in [('LICENSE','mGBA-MPL-2.0.txt'),('src/third-party/blip_buf/license.txt','blip_buf-LGPL-2.1.txt'),('src/third-party/inih/LICENSE.txt','inih-BSD.txt')]:
     shutil.copy2(repo/'third_party/mgba'/path,licenses/license_name)
 (licenses/'PixelOperator.txt').write_text('Pixel Operator by Jayvee Enaguas. CC0. See NOTICE.\n')
+for license_name in ('AMD-FidelityFX-CAS-MIT.txt', 'hqx-LGPL-2.1.txt', 'libretro-shaders.txt'):
+    shutil.copy2(repo/'third_party/licenses'/license_name,licenses/license_name)
+hqx_tree=repo/'third_party/hqx'
+for f in sorted(hqx_tree.rglob('*')):
+    if f.is_file():
+        target=licenses/'hqx'/f.relative_to(hqx_tree)
+        target.parent.mkdir(parents=True,exist_ok=True)
+        shutil.copy2(f,target)
 if any('_gba_' in c.name for c in a.core):
     # armGBA's own code is MPL 2.0; its Game Boy side (Gambatte, GPL 2.0) is not built into the core.
     shutil.copy2(repo/'third_party/armgba/LICENSES/MPL-2.0.txt',licenses/'armGBA-MPL-2.0.txt')
