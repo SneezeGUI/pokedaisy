@@ -104,7 +104,9 @@ XBRZ / SCALEFX), GBA COLORS and UNLIT are independent persisted settings. Their 
 passes. Plain legacy LCD retains its output-space path; other active combinations use bounded source multiples (up
 to 3x), not an unbounded full-window CPU chain. Filters and thumbnails read the host's callback-owned frame copy,
 never SDL's write-only texture storage, and SDL performs final scaling. Heavy CPU effect stacks are not guaranteed
-to sustain 60 FPS.
+to sustain 60 FPS. Smoothing is CPU by default and Scale2x/xBR always use it. POCKET_SMOOTHING_GPU=1 is an opt-in
+diagnostic only for XBRZ/ScaleFX, with the complete CPU smoothing pipeline as fallback when OpenGL is unavailable or
+fails; it is not a performance claim.
 
 ASPECT PLACEMENT offers FIT (aspect-preserving), ORIGINAL (centered 1:1, possibly cropped), INTEGER (largest whole
 scale, with FIT fallback when too large) and STRETCH. FINAL SCALE independently selects NEAREST or LINEAR. GAME
@@ -200,8 +202,8 @@ controls, readable display, audio, in-game saves, state load, exit and firmware 
 
 ## Tests and CI artifacts
 
-With `POCKET_TEST_CORES` set on a native (not cross-compiling) build, CTest currently registers **22 host entries**.
-This inventory is not a claim that all 22 pass on every working tree:
+With `POCKET_TEST_CORES` set on a native (not cross-compiling) build, CTest currently registers **28 host entries**.
+This inventory is not a claim that all 28 pass on every working tree:
 
 ```text
 linux-io-test
@@ -209,6 +211,10 @@ linux-wild-test
 linux-input-test
 linux-state-test
 linux-display-shader-test
+linux-display-gl-test-real
+linux-display-gl-test-fallback
+linux-display-gl-integration-test-real
+linux-display-gl-integration-test-fallback
 linux-host-video-test
 linux-host-overlay-test
 linux-save-tools-test
@@ -224,6 +230,8 @@ linux-host-test
 linux-host-features
 linux-save-ui-test
 linux-display-host-test
+linux-display-gpu-host-real
+linux-display-gpu-host-fallback
 linux-cheats-menu-test
 linux-host-graphics-menu-test
 ```
@@ -235,7 +243,12 @@ injection, controller/state, display pixels (`linux-display-shader-test` also ac
 pixels, save tools, cheat storage/UI/text and graphics policy; `package-smoke` and `portmaster-launcher` check the
 packages and launcher.
 
-The final six entries run the real binary headlessly with the staged cores on original GB / GBA / DS diagnostic
+The six additions since the 22-entry inventory are the real/fallback pairs `linux-display-gl-test`,
+`linux-display-gl-integration-test` and `linux-display-gpu-host`. The real forms return 77 when video or an OpenGL
+context is unavailable, so CTest marks them skipped; the forced-fallback forms must pass and require byte-exact CPU
+output. The two standalone pairs run without staged cores; the host pair uses them.
+
+The final eight entries run the real binary with the staged cores on original GB / GBA / DS diagnostic
 programs (`make_diagnostic.py` and `dsperate/make_diagnostic.py`): synthetic controller/state, Gen 3 editor/trade,
 display-pixel, cheat-menu and graphics-menu flows. `diagnostic-roms` and `diagnostic-nds` set up their fixtures. The
 GB diagnostic writes a battery-save marker, which has to reach DATA/saves and be backed up on the next run. The GBA
@@ -244,11 +257,11 @@ checks that L2 opens the Companion. Unsupported ROM extensions are refused. The 
 ROM or game data. The companion, HUD, quick menu and EXPAND belong to the cores and have their own tests
 (`libretro/test/`, `libretro/armgba/README.md`).
 
-To run only the eight new entries (plus the two diagnostic fixtures required by the integration tests):
+To rerun only the eight core-backed integration entries (plus the two diagnostic fixtures they require):
 
 ```sh
 ctest --test-dir build/host --output-on-failure \
-  -R '^(linux-host-video-test|linux-host-overlay-test|linux-cheats-model-test|linux-cheats-ui-test|linux-host-text-test|linux-host-graphics-policy|linux-cheats-menu-test|linux-host-graphics-menu-test)$'
+  -R '^(linux-host-test|linux-host-features|linux-save-ui-test|linux-display-host-test|linux-display-gpu-host-real|linux-display-gpu-host-fallback|linux-cheats-menu-test|linux-host-graphics-menu-test)$'
 ```
 
 The workflow builds and tests x86_64 (Ubuntu 22.04, so the package needs glibc 2.35 at most) and AArch64 (the host

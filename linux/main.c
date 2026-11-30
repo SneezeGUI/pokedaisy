@@ -7,6 +7,7 @@
 #include "libretro.h"
 #include "../3ds/desktop/pd_png.h"
 #include "display_filter.h"
+#include "display_gl.h"
 #include "display_shader.h"
 #include "pd_canvas.h"
 #include "pd_menu.h"
@@ -525,6 +526,8 @@ static void events(void) {
   script_rawpads();
   SDL_Event e;
   while (SDL_PollEvent(&e)) {
+    if (e.type == SDL_WINDOWEVENT && window && e.window.windowID != SDL_GetWindowID(window))
+      continue;
     if (e.type == SDL_QUIT) {
       if (library_confirm_close()) {
         textPrompt.active = false;
@@ -1780,6 +1783,9 @@ static void border_render(int ow, int oh) {
 }
 
 static struct pocket_display_shader *displayShader;
+static struct pocket_display_gl *displayGPU;
+static enum pocket_display_gl_mode displayGPUMode = POCKET_DISPLAY_GL_OFF;
+static bool displayGPUErrorReported;
 static struct pocket_display_shader_config_ex displayShaderConfig;
 static bool displayShaderConfigValid, displayError;
 static uint8_t *displayInput;
@@ -1856,7 +1862,60 @@ static bool display_dimensions(struct pocket_display_shader_config_ex config, in
   *out_h = sh * scale;
   return true;
 }
+static bool display_gpu_smooth(void *context, enum pocket_display_shader_smoothing smoothing, const void *src,
+                               size_t sw, size_t sh, size_t src_stride, size_t dw, size_t dh,
+                               struct pocket_display_shader_frame *out) {
+  struct pocket_display_gl_frame accelerated;
+  enum pocket_display_gl_result result =
+      pocket_display_gl_process_gpu(context, src, sw, sh, src_stride, dw, dh, &accelerated);
+  if (result == POCKET_DISPLAY_GL_OK_GPU) {
+    *out = (struct pocket_display_shader_frame){accelerated.pixels, accelerated.width, accelerated.height,
+                                                accelerated.stride};
+    return true;
+  }
+  if (!displayGPUErrorReported) {
+    displayGPUErrorReported = true;
+    fprintf(stderr, "GPU %s smoothing failed; using complete CPU smoothing: %s\n",
+            smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_XBRZ ? "xBRZ" : "ScaleFX",
+            pocket_display_gl_last_error(context));
+  }
+  return false;
+}
+static void display_gpu_detach(void) {
+  if (displayShader)
+    pocket_display_shader_set_smoothing_callback(displayShader, NULL, NULL);
+  pocket_display_gl_destroy(displayGPU);
+  displayGPU = NULL;
+  displayGPUMode = POCKET_DISPLAY_GL_OFF;
+  displayGPUErrorReported = false;
+}
+static void display_gpu_attach(struct pocket_display_shader_config_ex config) {
+  const char *opt_in = getenv("POCKET_SMOOTHING_GPU");
+  enum pocket_display_gl_mode mode =
+      config.smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_XBRZ   ? POCKET_DISPLAY_GL_XBRZ
+      : config.smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX ? POCKET_DISPLAY_GL_SCALEFX
+                                                                   : POCKET_DISPLAY_GL_OFF;
+  if (!opt_in || strcmp(opt_in, "1"))
+    mode = POCKET_DISPLAY_GL_OFF;
+  if (displayGPU && displayGPUMode != mode)
+    display_gpu_detach();
+  if (mode != POCKET_DISPLAY_GL_OFF && !displayGPU) {
+    displayGPU = pocket_display_gl_create(mode);
+    displayGPUMode = displayGPU ? mode : POCKET_DISPLAY_GL_OFF;
+    displayGPUErrorReported = false;
+    if (displayGPU && pocket_display_gl_gpu_ready(displayGPU))
+      fprintf(stderr, "GPU smoothing: %s\n", pocket_display_gl_renderer(displayGPU));
+    else if (displayGPU) {
+      displayGPUErrorReported = true;
+      fprintf(stderr, "GPU smoothing unavailable; using complete CPU smoothing: %s\n",
+              pocket_display_gl_last_error(displayGPU));
+    }
+  }
+  if (displayShader)
+    pocket_display_shader_set_smoothing_callback(displayShader, displayGPU ? display_gpu_smooth : NULL, displayGPU);
+}
 static void display_shader_cleanup(void) {
+  display_gpu_detach();
   pocket_display_shader_destroy(displayShader);
   displayShader = NULL;
   displayShaderConfigValid = false;
@@ -1902,7 +1961,7 @@ static bool display_filter_render(int ow, int oh) {
   (void)oh;
   if (!display_filter_active() || display_legacy_lcd() || !frameTexture || frameW <= 0 || frameH <= 0 ||
       !frameCopyValid) {
-    if (displayShader || displayTexture || displayInput)
+    if (displayShader || displayGPU || displayTexture || displayInput)
       display_shader_cleanup();
     return false; // LCD-only retains its exact legacy output-space pass below the panel and HUD.
   }
@@ -1916,6 +1975,7 @@ static bool display_filter_render(int ow, int oh) {
     displayProcessedSerial = UINT64_MAX;
     displayError = false;
     displayShader = pocket_display_shader_create_ex(config);
+    display_gpu_attach(config);
     configChanged = true;
   }
   int dw, dh;

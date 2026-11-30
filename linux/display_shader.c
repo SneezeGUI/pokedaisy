@@ -20,6 +20,8 @@ struct crt_axis {
 
 struct pocket_display_shader {
   struct pocket_display_shader_config_ex config;
+  pocket_display_shader_smoothing_callback smoothing_callback;
+  void *smoothing_context;
   uint8_t *pixels;
   size_t pixel_capacity;
   uint8_t *color;
@@ -145,6 +147,14 @@ struct pocket_display_shader *pocket_display_shader_create(struct pocket_display
       config.mode, config.gba_colors, POCKET_DISPLAY_SHADER_SMOOTHING_OFF, false,
       POCKET_DISPLAY_SHADER_GRID_MEDIUM};
   return pocket_display_shader_create_ex(extended);
+}
+
+void pocket_display_shader_set_smoothing_callback(struct pocket_display_shader *s,
+                                                  pocket_display_shader_smoothing_callback callback, void *context) {
+  if (!s)
+    return;
+  s->smoothing_callback = callback;
+  s->smoothing_context = callback ? context : NULL;
 }
 
 void pocket_display_shader_destroy(struct pocket_display_shader *s) {
@@ -1419,19 +1429,34 @@ process_extended(struct pocket_display_shader *s, const void *src, size_t sw, si
     input_stride = src_row;
   }
   if (smoothing != POCKET_DISPLAY_SHADER_SMOOTHING_OFF) {
-    uint8_t *work = reserve_work(s, 0, smooth_w, smooth_h);
-    if (!work)
-      return POCKET_DISPLAY_SHADER_NO_MEMORY;
-    if (smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_SCALE2X)
-      render_scale2x(work, input, input_stride, sw, sh);
-    else if (smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_XBR)
-      render_xbr(work, smooth_w, smooth_h, input, input_stride, sw, sh);
-    else if (smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_XBRZ)
-      render_xbrz(work, smooth_w, smooth_h, input, input_stride, sw, sh);
-    else if (!render_scalefx(s, work, input, input_stride, sw, sh))
-      return POCKET_DISPLAY_SHADER_NO_MEMORY;
-    input = work;
-    input_stride = smooth_w * 4;
+    bool smoothed = false;
+    if (s->smoothing_callback && (smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_XBRZ ||
+                                  smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX)) {
+      struct pocket_display_shader_frame accelerated = {0};
+      if (s->smoothing_callback(s->smoothing_context, smoothing, input, sw, sh, input_stride, smooth_w, smooth_h,
+                                &accelerated) &&
+          accelerated.pixels && accelerated.width == smooth_w && accelerated.height == smooth_h &&
+          accelerated.stride == smooth_w * 4) {
+        input = accelerated.pixels;
+        input_stride = accelerated.stride;
+        smoothed = true;
+      }
+    }
+    if (!smoothed) {
+      uint8_t *work = reserve_work(s, 0, smooth_w, smooth_h);
+      if (!work)
+        return POCKET_DISPLAY_SHADER_NO_MEMORY;
+      if (smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_SCALE2X)
+        render_scale2x(work, input, input_stride, sw, sh);
+      else if (smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_XBR)
+        render_xbr(work, smooth_w, smooth_h, input, input_stride, sw, sh);
+      else if (smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_XBRZ)
+        render_xbrz(work, smooth_w, smooth_h, input, input_stride, sw, sh);
+      else if (!render_scalefx(s, work, input, input_stride, sw, sh))
+        return POCKET_DISPLAY_SHADER_NO_MEMORY;
+      input = work;
+      input_stride = smooth_w * 4;
+    }
     iw = smooth_w;
     ih = smooth_h;
   }

@@ -7,6 +7,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parent
 SOURCE = (ROOT / 'main.c').read_text()
 INPUT_SOURCE = (ROOT / 'host_input.c').read_text()
+HOST_CMAKE = (ROOT / 'CMakeLists.txt').read_text()
+LINUX_WORKFLOW = (ROOT.parent / '.github/workflows/linux.yml').read_text()
 
 
 def section(start, end):
@@ -24,6 +26,23 @@ def test_source_contract():
     assert '.gameSpeed = PD_VIDEO_GAME_1X' in SOURCE
     assert '.ffSpeed = PD_VIDEO_FF_MAX' in SOURCE
     assert 'pocket_display_shader_create_ex(config)' in SOURCE
+    assert 'getenv("POCKET_SMOOTHING_GPU")' in SOURCE
+    assert 'if (!opt_in || strcmp(opt_in, "1"))' in SOURCE
+    assert 'pocket_display_gl_process_gpu(context' in SOURCE
+    assert 'pocket_display_shader_set_smoothing_callback(displayShader, displayGPU ? display_gpu_smooth : NULL' in SOURCE
+    assert 'pocket_display_gl_destroy(displayGPU);' in SOURCE
+    assert 'display_gpu_attach(config);' in SOURCE
+    assert 'if (displayShader || displayGPU || displayTexture || displayInput)' in SOURCE
+    assert 'e.type == SDL_WINDOWEVENT && window && e.window.windowID != SDL_GetWindowID(window)' in SOURCE
+    for target in ('linux-display-gl-test', 'linux-display-gl-integration-test'):
+        assert f'add_executable({target} ' in HOST_CMAKE
+    assert 'add_test(NAME ${gl_test}-real COMMAND ${gl_test})' in HOST_CMAKE
+    assert 'add_test(NAME ${gl_test}-fallback COMMAND ${gl_test} --force-no-gl)' in HOST_CMAKE
+    for test in ('linux-display-gpu-host-real', 'linux-display-gpu-host-fallback'):
+        assert f'add_test(NAME {test}' in HOST_CMAKE
+    assert HOST_CMAKE.count('SKIP_RETURN_CODE 77') == 2
+    assert 'linux-display-gpu-host-real|linux-display-gpu-host-fallback' in LINUX_WORKFLOW
+    assert SOURCE.rindex('display_filter_cleanup();') < SOURCE.rindex('SDL_Quit();')
     assert 'pd_video_destination(frameW, frameH, ow, oh' in SOURCE
     assert 'SDL_GetWindowDisplayIndex(window)' in SOURCE
     assert 'SDL_GetClosestDisplayMode(host_display_index()' in SOURCE
@@ -95,9 +114,14 @@ def compile_main_syntax():
     project = ROOT.parent
     with tempfile.TemporaryDirectory(prefix='pd-main-syntax-') as temporary:
         extra_sdl = Path(temporary) / 'extra_sdl.h'
-        extra_sdl.write_text('#include <SDL.h>\nint SDL_GetDisplayBounds(int display, SDL_Rect *bounds);\n')
+        extra_sdl.write_text('#include <SDL.h>\nint SDL_GetDisplayBounds(int display, SDL_Rect *bounds);\n'
+                             'Uint32 SDL_GetWindowID(SDL_Window *window);\n')
+        sdl_stub = Path(temporary) / 'SDL.h'
+        sdl_stub.write_text((ROOT / 'test_sdl_stub/SDL.h').read_text().replace(
+            'struct { Uint32 type; Uint8 event; } window;',
+            'struct { Uint32 type; Uint32 windowID; Uint8 event; } window;'))
         subprocess.run([os.environ.get('CC', 'gcc'), '-std=gnu11', '-D_GNU_SOURCE', '-Wall', '-Wextra', '-Werror',
-                        '-I', str(ROOT / 'test_sdl_stub'), '-I', str(ROOT), '-I', str(project / '3ds/core'),
+                        '-I', str(temporary), '-I', str(ROOT), '-I', str(project / '3ds/core'),
                         '-I', str(project / 'third_party/mgba/src/platform/libretro'), '-include', str(extra_sdl),
                         '-fsyntax-only', str(ROOT / 'main.c')], check=True)
     print('PASS full main.c syntax with test-only SDL declarations (not native SDL verification)')
@@ -119,7 +143,7 @@ def compile_main_host_tests():
 
 def compile_helper_tests():
     helpers = (section('static bool display_config_equal', 'static bool display_legacy_lcd') +
-               section('static bool display_dimensions', 'static void display_shader_cleanup'))
+               section('static bool display_dimensions', 'static bool display_gpu_smooth'))
     harness = r'''
 #include "display_shader.h"
 #include <assert.h>

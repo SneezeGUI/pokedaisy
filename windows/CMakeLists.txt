@@ -45,6 +45,8 @@ add_executable(PokeDaisy
   ../linux/host_video.c
   ../linux/host_overlay.c
   ../linux/display_shader.c
+  ../linux/display_gl.c
+  ../linux/display_gl_shaders.c
   ../linux/save_tools.c
   ../linux/save_tools_ui.c
   ../3ds/desktop/pd_png.c

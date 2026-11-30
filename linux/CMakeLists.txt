@@ -27,7 +27,7 @@ set_source_files_properties(../app/src/main/cpp/pk_wide.c ../app/src/main/cpp/pk
 target_link_libraries(pd_linux_common PUBLIC mgba ${SDL2_LIBRARY} m Threads::Threads ${CMAKE_DL_LIBS})
 # The executable is a libretro frontend: it loads pokedaisy_gba / pokedaisy_gbc / pokedaisy_ds from beside itself and links no
 # emulator, only SDL2 and the portable canvas for its menus (3ds/core).
-add_library(pd_host_ui STATIC ${PD_CORE} ../3ds/desktop/pd_png.c host_input.c host_state.c host_cheats.c host_cheat_ui.c host_text.c host_video.c host_overlay.c save_tools.c save_tools_ui.c display_shader.c)
+add_library(pd_host_ui STATIC ${PD_CORE} ../3ds/desktop/pd_png.c host_input.c host_state.c host_cheats.c host_cheat_ui.c host_text.c host_video.c host_overlay.c save_tools.c save_tools_ui.c display_shader.c display_gl.c display_gl_shaders.c)
 target_include_directories(pd_host_ui PUBLIC ../3ds/core ${SDL2_INCLUDE_DIR})
 target_compile_definitions(pd_host_ui PUBLIC _GNU_SOURCE)
 target_link_libraries(pd_host_ui PUBLIC ${SDL2_LIBRARY})
@@ -61,6 +61,20 @@ if(BUILD_TESTING)
   add_executable(linux-state-test test_host_state.c host_state.c)
   add_executable(linux-display-shader-test test_display_shader.c display_shader.c)
   target_link_libraries(linux-display-shader-test PRIVATE m)
+  add_executable(linux-display-gl-test test_display_gl.c display_gl.c display_gl_shaders.c display_shader.c)
+  target_compile_definitions(linux-display-gl-test PRIVATE POCKET_DISPLAY_GL_TEST=1)
+  target_include_directories(linux-display-gl-test PRIVATE ${SDL2_INCLUDE_DIR})
+  target_link_libraries(linux-display-gl-test PRIVATE ${SDL2_LIBRARY} m)
+  add_executable(linux-display-gl-integration-test test_display_gl_integration.c display_gl.c display_gl_shaders.c display_shader.c)
+  target_include_directories(linux-display-gl-integration-test PRIVATE ${SDL2_INCLUDE_DIR})
+  target_link_libraries(linux-display-gl-integration-test PRIVATE ${SDL2_LIBRARY} m)
+  foreach(gl_test linux-display-gl-test linux-display-gl-integration-test)
+    target_compile_options(${gl_test} PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+    add_test(NAME ${gl_test}-real COMMAND ${gl_test})
+    add_test(NAME ${gl_test}-fallback COMMAND ${gl_test} --force-no-gl)
+    set_tests_properties(${gl_test}-real ${gl_test}-fallback PROPERTIES TIMEOUT 180)
+    set_tests_properties(${gl_test}-real PROPERTIES SKIP_RETURN_CODE 77)
+  endforeach()
   add_executable(linux-host-video-test test_host_video.c host_video.c)
   add_executable(linux-host-overlay-test test_host_overlay.c host_overlay.c)
   add_executable(linux-save-tools-test test_save_tools.c save_tools.c)
@@ -105,12 +119,18 @@ if(BUILD_TESTING)
       $<TARGET_FILE:pokedaisy-linux> $<TARGET_FILE:linux-save-fixture> ${POCKET_TEST_CORES} ${CMAKE_CURRENT_BINARY_DIR}/diagnostic.gba)
     add_test(NAME linux-display-host-test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_display_host.py
       $<TARGET_FILE:pokedaisy-linux> ${POCKET_TEST_CORES} ${CMAKE_CURRENT_BINARY_DIR}/diagnostic.gba)
+    add_test(NAME linux-display-gpu-host-real COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_display_gpu_host.py
+      $<TARGET_FILE:pokedaisy-linux> ${POCKET_TEST_CORES} ${CMAKE_CURRENT_BINARY_DIR}/diagnostic.gba real)
+    add_test(NAME linux-display-gpu-host-fallback COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_display_gpu_host.py
+      $<TARGET_FILE:pokedaisy-linux> ${POCKET_TEST_CORES} ${CMAKE_CURRENT_BINARY_DIR}/diagnostic.gba force-no-gl)
+    set_tests_properties(linux-display-gpu-host-real PROPERTIES SKIP_RETURN_CODE 77)
     add_test(NAME linux-cheats-menu-test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_host_cheat_ui.py
       $<TARGET_FILE:pokedaisy-linux> ${POCKET_TEST_CORES} ${CMAKE_CURRENT_BINARY_DIR})
     add_test(NAME linux-host-graphics-menu-test COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_host_graphics_host.py
       $<TARGET_FILE:pokedaisy-linux> ${POCKET_TEST_CORES} ${CMAKE_CURRENT_BINARY_DIR}/diagnostic.gba)
-    set_tests_properties(linux-host-test linux-host-features linux-save-ui-test linux-display-host-test linux-cheats-menu-test
-                         linux-host-graphics-menu-test PROPERTIES FIXTURES_REQUIRED diagnostics TIMEOUT 180)
+    set_tests_properties(linux-host-test linux-host-features linux-save-ui-test linux-display-host-test linux-display-gpu-host-real
+                         linux-display-gpu-host-fallback linux-cheats-menu-test linux-host-graphics-menu-test
+                         PROPERTIES FIXTURES_REQUIRED diagnostics TIMEOUT 180)
   endif()
   if(CMAKE_CROSSCOMPILING)
     set(headless offscreen)
@@ -120,6 +140,6 @@ if(BUILD_TESTING)
   if(POCKET_TEST_CORES AND NOT CMAKE_CROSSCOMPILING)
     set_tests_properties(linux-host-test linux-host-features linux-save-ui-test linux-display-host-test linux-cheats-menu-test
                          linux-host-graphics-menu-test
-      PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=${headless};SDL_AUDIODRIVER=dummy;SDL_RENDER_DRIVER=software")
+      PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=${headless};SDL_AUDIODRIVER=dummy;SDL_RENDER_DRIVER=software;POCKET_SMOOTHING_GPU=0")
   endif()
 endif()

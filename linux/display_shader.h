@@ -75,10 +75,21 @@ enum pocket_display_shader_result {
 
 struct pocket_display_shader;
 
+/* Optional XBRZ/ScaleFX acceleration at the smoothing stage. The input has already had GBA colors applied.
+ * On success, return true and provide a tightly packed frame owned by the callback until this process call returns.
+ * Returning false, or returning an invalid frame, runs the complete existing CPU smoother instead. UNLIT and the
+ * selected filter always run afterwards. The callback is never invoked for OFF, Scale2x, or XBR smoothing. */
+typedef bool (*pocket_display_shader_smoothing_callback)(
+    void *context, enum pocket_display_shader_smoothing smoothing, const void *src, size_t src_width,
+    size_t src_height, size_t src_stride, size_t dst_width, size_t dst_height,
+    struct pocket_display_shader_frame *out);
+
 struct pocket_display_shader *pocket_display_shader_create(struct pocket_display_shader_config config);
 struct pocket_display_shader *
 pocket_display_shader_create_ex(struct pocket_display_shader_config_ex config);
 void pocket_display_shader_destroy(struct pocket_display_shader *shader);
+void pocket_display_shader_set_smoothing_callback(struct pocket_display_shader *shader,
+                                                  pocket_display_shader_smoothing_callback callback, void *context);
 
 /* Resize and render into storage owned by shader. The input is read synchronously and never retained.
  * src_stride includes any row padding. Output is tightly packed and has the requested dimensions.

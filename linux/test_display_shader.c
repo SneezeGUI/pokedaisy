@@ -570,6 +570,97 @@ static void test_smoothing_goldens(void) {
   puts("PASS Scale2x/xBR/xBRZ/ScaleFX fixed goldens, exact blends, source colors, flat 1x/fractional output");
 }
 
+struct smoothing_mock {
+  struct pocket_display_shader *cpu;
+  unsigned calls;
+  enum pocket_display_shader_smoothing smoothing;
+  size_t sw, sh, dw, dh;
+  uint64_t input_hash;
+  bool fail, invalid;
+};
+
+static bool smoothing_callback(void *context, enum pocket_display_shader_smoothing smoothing, const void *src,
+                               size_t sw, size_t sh, size_t stride, size_t dw, size_t dh,
+                               struct pocket_display_shader_frame *out) {
+  struct smoothing_mock *mock = context;
+  mock->calls++;
+  mock->smoothing = smoothing;
+  mock->sw = sw;
+  mock->sh = sh;
+  mock->dw = dw;
+  mock->dh = dh;
+  const struct pocket_display_shader_frame input = {(uint8_t *)src, sw, sh, stride};
+  mock->input_hash = frame_hash(&input);
+  if (mock->fail)
+    return false;
+  if (mock->invalid) {
+    static uint8_t pixel[4] = {1, 2, 3, 4};
+    *out = (struct pocket_display_shader_frame){pixel, dw, dh, 4};
+    return true;
+  }
+  *out = render(mock->cpu, src, sw, sh, stride, dw, dh);
+  return true;
+}
+
+static void test_smoothing_callback(void) {
+  uint8_t src[49 * 4];
+  uint32_t palette[5];
+  make_smoothing_fixture(src, palette);
+  struct pocket_display_shader *color = shader(POCKET_DISPLAY_SHADER_GBA_COLOR);
+  struct pocket_display_shader_frame colored = render(color, src, 7, 7, 7 * 4, 7, 7);
+  uint64_t colored_hash = frame_hash(&colored);
+  pocket_display_shader_destroy(color);
+  pocket_display_shader_set_smoothing_callback(NULL, smoothing_callback, NULL);
+
+  for (unsigned smoothing = POCKET_DISPLAY_SHADER_SMOOTHING_SCALE2X;
+       smoothing <= POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX; smoothing++) {
+    const struct pocket_display_shader_config_ex config = {
+        POCKET_DISPLAY_SHADER_LCD_PAPER, true, (enum pocket_display_shader_smoothing)smoothing, true,
+        POCKET_DISPLAY_SHADER_GRID_STRONG};
+    struct pocket_display_shader *expected_shader = pocket_display_shader_create_ex(config);
+    struct pocket_display_shader *actual_shader = pocket_display_shader_create_ex(config);
+    const struct pocket_display_shader_config_ex cpu_config = {
+        POCKET_DISPLAY_SHADER_NONE, false, (enum pocket_display_shader_smoothing)smoothing, false,
+        POCKET_DISPLAY_SHADER_GRID_MEDIUM};
+    struct smoothing_mock mock;
+    memset(&mock, 0, sizeof mock);
+    mock.cpu = pocket_display_shader_create_ex(cpu_config);
+    assert(expected_shader && actual_shader && mock.cpu);
+    struct pocket_display_shader_frame expected =
+        render(expected_shader, src, 7, 7, 7 * 4, 11, 9);
+    pocket_display_shader_set_smoothing_callback(actual_shader, smoothing_callback, &mock);
+    struct pocket_display_shader_frame actual = render(actual_shader, src, 7, 7, 7 * 4, 11, 9);
+    bool accelerated = smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_XBRZ ||
+                       smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX;
+    assert(mock.calls == (accelerated ? 1u : 0u));
+    assert_same_frame(actual, expected);
+    if (accelerated) {
+      size_t expected_w = smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX ? 21 : 11;
+      size_t expected_h = smoothing == POCKET_DISPLAY_SHADER_SMOOTHING_SCALEFX ? 21 : 9;
+      assert(mock.smoothing == (enum pocket_display_shader_smoothing)smoothing);
+      assert(mock.sw == 7 && mock.sh == 7 && mock.dw == expected_w && mock.dh == expected_h);
+      assert(mock.input_hash == colored_hash);
+      mock.fail = true;
+      actual = render(actual_shader, src, 7, 7, 7 * 4, 11, 9);
+      assert(mock.calls == 2);
+      assert_same_frame(actual, expected);
+      mock.fail = false;
+      mock.invalid = true;
+      actual = render(actual_shader, src, 7, 7, 7 * 4, 11, 9);
+      assert(mock.calls == 3);
+      assert_same_frame(actual, expected);
+    }
+    pocket_display_shader_set_smoothing_callback(actual_shader, NULL, &mock);
+    actual = render(actual_shader, src, 7, 7, 7 * 4, 11, 9);
+    assert(mock.calls == (accelerated ? 3u : 0u));
+    assert_same_frame(actual, expected);
+    pocket_display_shader_destroy(mock.cpu);
+    pocket_display_shader_destroy(actual_shader);
+    pocket_display_shader_destroy(expected_shader);
+  }
+  puts("PASS callback GBA->smooth->UNLIT->filter order, xBR/Scale2x bypass, and exact CPU fallback");
+}
+
 static void test_extended_composition(void) {
   uint8_t src[49 * 4];
   uint32_t palette[5];
@@ -776,9 +867,10 @@ int main(int argc, char **argv) {
   test_unlit_pixels();
   test_lcd_paper_pixels();
   test_smoothing_goldens();
+  test_smoothing_callback();
   test_extended_composition();
   test_extended_sizes_and_guards();
-  puts("PASS all 14 display-shader test groups");
+  puts("PASS all 15 display-shader test groups");
   if (argc == 2)
     benchmark();
   return 0;

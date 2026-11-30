@@ -2,7 +2,7 @@
 // hand: change those and run `make -C 3ds tables`. The keys the 3DS / Linux code uses, in strcmp order (pd_tr.h).
 #include "pd_tr.h"
 
-const struct pd_tr_entry pd_tr_table[769] = {
+const struct pd_tr_entry pd_tr_table[771] = {
     { "  HACK", { "  HACK", NULL, NULL, NULL, NULL, NULL, NULL } },
     { "  NONE", { "  NONE", "  AUCUN", "  KEINS", "  NESSUNO", "  NINGUNO", "  NENHUM", "  NENHUM" } },
     { "  SHINY", { "  SHINY", "  CHROMATIQUE", "  SCHILLERND", "  CROMATICO", "  VARIOCOLOR", "  BRILHANTE", "  BRILHANTE" } },
@@ -570,6 +570,7 @@ const struct pd_tr_entry pd_tr_table[769] = {
     { "SETTINGS has what was detected.", { "SETTINGS has what was detected.", "PARAMÈTRES montre ce qui a été détecté.", "EINSTELLUNGEN zeigt, was erkannt wurde.", "IMPOSTAZIONI mostra cosa è stato rilevato.", "AJUSTES muestra lo detectado.", "AJUSTES mostra o que foi detectado.", "DEFINIÇÕES mostra o que foi detetado." } },
     { "SHINY", { "SHINY", "CHROMA", "SCHILLERND", "CROMATICO", "VARIOCOLOR", NULL, NULL } },
     { "SIZE", { "SIZE", "TAILLE", "GRÖSSE", "DIMENSIONE", "TAMAÑO", "TAMANHO", "TAMANHO" } },
+    { "SKIP", { "SKIP", "PASSER", "ÜBERSPRINGEN", "SALTA", "OMITIR", "PULAR", "SALTAR" } },
     { "SLOT %d", { "SLOT %d", "EMPLACEMENT %d", "PLATZ %d", NULL, "RANURA %d", "ESPAÇO %d", "ESPAÇO %d" } },
     { "SLOT NEXT", { "SLOT NEXT", "EMPL. SUIVANT", "NÄCHSTER SLOT", "SLOT SUCC.", "RANURA SIG.", "SLOT SEG.", "SLOT SEG." } },
     { "SLOT PREV", { "SLOT PREV", "EMPL. PRÉCÉD.", "VORIGER SLOT", "SLOT PREC.", "RANURA ANT.", "SLOT ANT.", "SLOT ANT." } },
@@ -772,5 +773,6 @@ const struct pd_tr_entry pd_tr_table[769] = {
     { "the Pokédex: only values the game itself could", { "the Pokédex: only values the game itself could", "le Pokédex : seulement ce que le jeu lui même", "Pokédex: nur Werte, die das Spiel selbst", "il Pokédex: solo valori che il gioco stesso", "la Pokédex: solo valores que el propio juego", "a Pokédex: só valores que o próprio jogo", "a Pokédex: só valores que o próprio jogo" } },
     { "the game.", { "the game.", "dans le jeu.", "im Spiel ab.", "nel gioco.", "en el juego.", "no jogo.", "no jogo." } },
     { "x%d  (a stack holds %d)", { "x%d  (a stack holds %d)", "x%d  (une pile en contient %d)", "x%d  (ein Stapel fasst %d)", "x%d  (una pila ne tiene %d)", "x%d  (un montón lleva %d)", "x%d  (uma pilha tem %d)", "x%d  (uma pilha tem %d)" } },
+    { "xBRZ", { "xBRZ", NULL, NULL, NULL, NULL, NULL, NULL } },
 };
-const int pd_tr_table_count = 769;
+const int pd_tr_table_count = 771;

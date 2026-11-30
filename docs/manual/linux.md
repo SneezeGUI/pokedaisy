@@ -331,6 +331,11 @@ These effects use bounded CPU intermediate buffers rather than a full-window cha
 lighting and filter combinations are still **not guaranteed to sustain 60 FPS**; use the `FPS / CPU` readout to check
 both emulation and presentation on your device.
 
+All smoothing runs on the CPU by default, and `SCALE2X` and `XBR` always use it. `POCKET_SMOOTHING_GPU=1` is only an
+opt-in diagnostic for `XBRZ` and `SCALEFX`, not a new graphics setting or a performance promise. If OpenGL is
+unavailable or fails, the complete CPU smoothing pipeline runs instead. The later unlit-screen and filter passes stay
+in the same order either way.
+
 `WINDOW` chooses `WINDOWED` or `FULLSCREEN`. `OUTPUT` chooses `1280 x 720 @ 60 Hz`, `1920 x 1080 @ 60 Hz` (the
 default), `2560 x 1440 @ 60 Hz` or `3840 x 2160 @ 60 Hz`. In a window it sets the window size; fullscreen asks SDL
 for the closest supported display mode. `VSYNC` is `AUTO` by default: it uses refresh pacing when the display and
@@ -427,7 +432,7 @@ pauses while it's open.
 | `AUTO RESUME` | Save a separate state on clean exit and resume only while its battery image matches. |
 | `REWIND` | `ON` keeps the last 20 seconds or so to rewind through. |
 | `FF SPEED`, `GAME SPEED` | Fast-forward and normal-play speed choices; see [Display, output and speed](#display-output-and-speed). |
-| `FILTER`, `GRID`, `SMOOTHING`, `GBA COLORS`, `UNLIT` | Independent stackable CPU display effects. |
+| `FILTER`, `GRID`, `SMOOTHING`, `GBA COLORS`, `UNLIT` | Independent stackable display effects, CPU by default. |
 | `ASPECT PLACEMENT`, `FINAL SCALE` | Game placement and nearest/linear final output scaling. |
 | `WINDOW`, `OUTPUT`, `VSYNC`, `FPS / CPU` | Window/fullscreen and output preset, vertical sync, and performance readout. |
 | `GAME OVERLAY` | `OFF`, `DAISY` or `BEZEL`. |
@@ -479,6 +484,7 @@ The program reads a few settings from the environment:
 - `POCKET_ROM_DIRS` adds folders to the game list, separated by colons.
 - `POCKET_REWIND_MB` sets how much memory rewind may use (32 to start with).
 - `POCKET_CORE_DIR` loads the cores from another folder.
+- `POCKET_SMOOTHING_GPU=1` opts into the diagnostic OpenGL XBRZ/ScaleFX smoother. CPU is the default and complete fallback; Scale2x and xBR always use CPU.
 
 To build it yourself, follow `linux/README.md` in the source repository.
 
