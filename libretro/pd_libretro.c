@@ -8,6 +8,9 @@
 #include <arm_neon.h>
 #endif
 #include "pd_backend.h"
+#ifndef PD_ARMGBA
+#include "pd_cheats.h"
+#endif
 
 #include "field_items.h"
 #include "flash.h"
@@ -16,6 +19,9 @@
 #include "gb_field.h"
 #include "polished_field.h"
 #include "pd_binput.h"
+#include "pd_lr_camera.h"
+#include "pd_lr_gameplay.h"
+#include "pd_lr_mem.h"
 #include "polished_action_data.h"
 #include "hud.h"
 #include "pd_env.h"
@@ -37,10 +43,13 @@
 #include "pd_settings.h"
 #include "pd_ui.h"
 #include "pd_ui_internal.h"
+#include <limits.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include "pd_fs.h"
 
 bool pd_lr_read_memory(void *ctx, uint32_t a, void *out, size_t n);
@@ -65,6 +74,9 @@ static const struct retro_core_option_v2_definition pdOptions[PD_OPTION_COUNT] =
 };
 
 static retro_environment_t realEnv;
+#ifndef PD_ARMGBA
+static struct pd_cheats pdCheats;
+#endif
 /* diatom's "behind schedule" signal, given just before each frame (its frame skip): this frame's heavy drawing is left out. */
 static bool frameLate;
 static void audio_status(bool active, unsigned occupancy, bool underrun) {
@@ -312,7 +324,6 @@ static inline uint16_t to565(uint32_t p) {
 
 /* Frame cost by section, for finding what makes a mode slow: compiled in only with -DPD_PROFILE. */
 #ifdef PD_PROFILE
-#include <time.h>
 static double pf_now(void) {
   struct timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
@@ -682,6 +693,9 @@ static bool quick_key(void) {
 
 /* What mGBA reads while its frame runs. */
 static int16_t masked_input(unsigned port, unsigned device, unsigned index, unsigned id) {
+  if (port == 0 && device == RETRO_DEVICE_ANALOG && index == RETRO_DEVICE_INDEX_ANALOG_RIGHT &&
+      (id == RETRO_DEVICE_ID_ANALOG_X || id == RETRO_DEVICE_ID_ANALOG_Y))
+    return realInput ? realInput(port, device, index, id) : 0;
   if (port != 0 || device != RETRO_DEVICE_JOYPAD)
     return 0;
   const unsigned keys = shortcutExclusive ? shortcutKeys :
@@ -764,7 +778,7 @@ static int gbTake;
 static bool gbWildHeld;
 static size_t romLen;
 static bool polishedActions;
-static struct pd_binput polishedInput;
+static struct pd_lr_gameplay gameplay;
 
 static int polished_byte(uint32_t addr) {
   uint8_t v = 0;
@@ -781,8 +795,8 @@ static void polished_open_pc(void) {
 }
 
 static void polished_use(int item) {
-  if (!pd_binput_field_start(&polishedInput, PD_FIELD_USE, item, 0))
-    notice(pd_field_input_message(&polishedInput.field));
+  if (!pd_binput_field_start(&gameplay.input, PD_FIELD_USE, item, 0))
+    notice(pd_field_input_message(&gameplay.input.field));
 }
 
 static bool polished_potion(int item) {
@@ -791,6 +805,8 @@ static bool polished_potion(int item) {
 
 
 static void snapshot(void) { pd_snapshot_read(&snap, &game, pd_lr_read_memory, core); }
+static void gameplay_notice(void *ctx, const char *text) { (void)ctx; notice(text); }
+static void gameplay_snapshot(void *ctx) { (void)ctx; snapshot(); }
 
 /* pk_flight told the profile's words with FLY ON's vehicle (again only when it changed). */
 static void flight_configure_words(void) {
@@ -953,29 +969,86 @@ static void draw_hud(void) {
 /* ---- game-code layer: EXPAND (pk_wide), the field read, WILD ENCOUNTERS ---- */
 
 
+static struct pd_lr_camera camera;
+static int cameraAspect = -1, cameraPanelW, cameraPanelH;
+static int16_t cameraStickX, cameraStickY;
+static struct timespec cameraTime;
+static bool cameraTimeValid;
+
+static void camera_reset(void) {
+  pd_lr_camera_reset(&camera);
+  cameraAspect = settings.aspect;
+  cameraPanelW = panelW;
+  cameraPanelH = panelH;
+  cameraTimeValid = false;
+}
+static void camera_sync(void) {
+  if (cameraAspect != settings.aspect || cameraPanelW != panelW || cameraPanelH != panelH)
+    camera_reset();
+}
+static void camera_poll(void) {
+  cameraStickX = masked_input(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X);
+  cameraStickY = masked_input(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y);
+}
+static float camera_delta(void) {
+  struct timespec now;
+#ifdef _WIN32
+  const bool valid = timespec_get(&now, TIME_UTC) != 0;
+#else
+  const bool valid = clock_gettime(CLOCK_MONOTONIC, &now) == 0;
+#endif
+  if (!valid) {
+    cameraTimeValid = false;
+    return 1.0f / 60.0f;
+  }
+  double dt = 0;
+  if (cameraTimeValid)
+    dt = (double)(now.tv_sec - cameraTime.tv_sec) + (double)(now.tv_nsec - cameraTime.tv_nsec) / 1e9;
+  cameraTime = now;
+  cameraTimeValid = true;
+  return dt > 0 ? (float)dt : 0;
+}
+
 /* The EXPAND window for the canvas and a fw x fh game: the canvas itself, in game pixels (pk_wide's largest view at
  * most), never smaller than the game, even margins. The canvas is the panel over a whole scale (canvas_for), so the
  * frontend shows it back at that scale: 1x the game's own pixels. ZOOM's steps grow this canvas (canvas_for), the game
  * stays 1:1 in it and the frontend scales all of it down (draw_game), which is the map further out. */
-static void wide_window(unsigned fw, unsigned fh, unsigned *w, unsigned *h) {
-  int width = CW / canvasScale, height = CH / canvasScale;
+static void wide_size(unsigned fw, unsigned fh, int width, int height, unsigned *w, unsigned *h) {
   unsigned x = (unsigned)width, y = (unsigned)height;
   x = x > PK_WIDE_MAX_VIEW_W ? PK_WIDE_MAX_VIEW_W : x < fw ? fw : x;
   y = y > PK_WIDE_MAX_VIEW_H ? PK_WIDE_MAX_VIEW_H : y < fh ? fh : y;
   *w = x - ((x - fw) & 1);
   *h = y - ((y - fh) & 1);
 }
+static void wide_window(unsigned fw, unsigned fh, unsigned *w, unsigned *h) {
+  wide_size(fw, fh, CW / canvasScale, CH / canvasScale, w, h);
+}
+static float wide_speed_scale(unsigned fw, unsigned fh) {
+  if (!panelW)
+    return 1;
+  int width, height;
+  unsigned w, h;
+  canvas_for((int)fw, (int)fh, CANVAS_EXPAND, 0, &width, &height);
+  wide_size(fw, fh, width, height, &w, &h);
+  return w && wideW > w ? (float)wideW / w : 1;
+}
 
 static bool rewinding;   // the frontend is rewinding: the camera stays where the aspect put it (no AUTO ZOOM IN on the odd frames)
 /* The window for this frame, in the game frame's pixels (and wideW x wideH set). */
 static struct PkWideView wide_rect(unsigned fw, unsigned fh) {
   wide_window(fw, fh, &wideW, &wideH);
-  return (struct PkWideView){((int)fw - (int)wideW) / 2, ((int)fh - (int)wideH) / 2, (int)wideW, (int)wideH};
+  const unsigned directions = 1u << UP | 1u << DOWN | 1u << LEFT | 1u << RIGHT;
+  const struct pd_lr_camera_input input = {
+      .frameW = (int)fw, .frameH = (int)fh, .viewW = (int)wideW, .viewH = (int)wideH,
+      .scene = pk_wide_scene(), .walking = (held & directions) != 0,
+      .stickX = cameraStickX, .stickY = cameraStickY, .speedScale = wide_speed_scale(fw, fh),
+  };
+  return pd_lr_camera_step(&camera, &input, camera_delta());
 }
 
 #ifdef PD_WIDECHECK
-/* EXPAND's ground rule: the rebuilt window's middle (the game's own 240x160) must equal the frame the emulator drew, pixel
- * for pixel. Counted per frame while the scene is the field; a summary at unload (-DPD_WIDECHECK, a test build only). */
+/* EXPAND's ground rule: the part of the game's own frame inside the rebuilt window must equal the frame the emulator
+ * drew, pixel for pixel. Counted per frame while the scene is the field; a summary at unload (-DPD_WIDECHECK, a test build only). */
 static unsigned wcAll, wcField, wcBad, wcWorst;
 static int wcFirstFrame = -1, wcFirstX, wcFirstY;
 static void wide_check(unsigned fw, unsigned fh, struct PkWideView v) {
@@ -985,12 +1058,15 @@ static void wide_check(unsigned fw, unsigned fh, struct PkWideView v) {
   wcField++;
   unsigned bad = 0;
   for (unsigned y = 0; y < fh; y++)
-    for (unsigned x = 0; x < fw; x++)
+    for (unsigned x = 0; x < fw; x++) {
+      if ((int)x < v.x || (int)x >= v.x + v.w || (int)y < v.y || (int)y >= v.y + v.h)
+        continue;
       if (wideFrame[(size_t)((int)y - v.y) * wideW + (size_t)((int)x - v.x)] != wideSource[y * fw + x]) {
         if (!bad && wcFirstFrame < 0)
           wcFirstFrame = (int)wcAll, wcFirstX = (int)x, wcFirstY = (int)y;
         bad++;
       }
+    }
   if (bad) {
     wcBad++;
     if (bad > wcWorst)
@@ -1374,7 +1450,159 @@ RETRO_API void retro_get_system_av_info(struct retro_system_av_info *info) {
   info->geometry.aspect_ratio = (float)CW / (float)CH;
 }
 
+#ifdef PD_ARMGBA
+static bool pd_arm_cheat_directive(struct CheatSet *set, const char **code) {
+  if ((*code)[0] != '!')
+    return true;
+  const char *end = strchr(*code, '\n');
+  if (!end)
+    return false;
+  size_t length = (size_t)(end - *code);
+  if (length && (*code)[length - 1] == '\r')
+    length--;
+  static const struct { const char *text; int version; } directives[] = {
+      {"!GSAv1", 1}, {"!GSAv1 raw", 2}, {"!PARv3", 3}, {"!PARv3 raw", 4},
+  };
+  static const uint32_t gameSharkSeeds[4] = {0x09F4FBBD, 0x9681884A, 0x352027E9, 0xF3DEE5A7};
+  static const uint32_t actionReplaySeeds[4] = {0x7AA9648F, 0x7FAE6994, 0xC0EFAAD5, 0x42712C57};
+  for (size_t i = 0; i < sizeof directives / sizeof *directives; i++) {
+    if (strlen(directives[i].text) != length || memcmp(*code, directives[i].text, length))
+      continue;
+    set->gsaVersion = directives[i].version;
+    memcpy(set->gsaSeeds, set->gsaVersion < 3 ? gameSharkSeeds : actionReplaySeeds, sizeof set->gsaSeeds);
+    *code = end + 1;
+    return true;
+  }
+  return false;
+}
+
+static bool pd_arm_cheat_merge(struct CheatSet *to, const struct CheatSet *from) {
+  if (from->count) {
+    if (from->count > SIZE_MAX - to->count)
+      return false;
+    size_t count = to->count + from->count;
+    if (count > SIZE_MAX / sizeof *to->list)
+      return false;
+    struct Cheat *list = realloc(to->list, count * sizeof *list);
+    if (!list)
+      return false;
+    memcpy(list + to->count, from->list, from->count * sizeof *list);
+    to->list = list;
+    to->count = to->capacity = count;
+  }
+  if (from->patchCount) {
+    if (from->patchCount > SIZE_MAX - to->patchCount)
+      return false;
+    size_t count = to->patchCount + from->patchCount;
+    if (count > SIZE_MAX / sizeof *to->patches)
+      return false;
+    struct CheatPatch *patches = realloc(to->patches, count * sizeof *patches);
+    if (!patches)
+      return false;
+    memcpy(patches + to->patchCount, from->patches, from->patchCount * sizeof *patches);
+    to->patches = patches;
+    to->patchCount = to->patchCapacity = count;
+  }
+  return true;
+}
+
+static char *pd_arm_cheat_lines(const char *code) {
+  char *copy = malloc(strlen(code) + 1);
+  if (!copy)
+    return NULL;
+  char *out = copy;
+  while (*code) {
+    if (*code == '\r') {
+      if (code[1] == '\n') {
+        code++;
+        continue;
+      }
+      *out++ = '\n';
+      code++;
+      continue;
+    }
+    *out++ = *code++;
+  }
+  *out = 0;
+  return copy;
+}
+
+static bool pd_arm_cheats_build(char *const *codes, size_t codeCount, struct CheatSet *candidate) {
+  cheatsInit(candidate);
+  for (size_t i = 0; i < codeCount; i++) {
+    if (!codes[i])
+      continue;
+    struct CheatSet decoded;
+    cheatsInit(&decoded);
+    const char *code = codes[i];
+    bool ok = pd_arm_cheat_directive(&decoded, &code);
+    char *lines = ok ? pd_arm_cheat_lines(code) : NULL;
+    ok = lines && cheatsAdd(&decoded, lines) && pd_arm_cheat_merge(candidate, &decoded);
+    free(lines);
+    cheatsClear(&decoded, NULL);
+    if (!ok) {
+      cheatsClear(candidate, NULL);
+      return false;
+    }
+  }
+  return true;
+}
+#endif
+
+RETRO_API void retro_cheat_reset(void) {
+#ifdef PD_ARMGBA
+  mgba_retro_cheat_reset();
+#else
+  pd_cheats_reset(&pdCheats, haveGame ? core : NULL);
+#endif
+}
+
+RETRO_API void retro_cheat_set(unsigned index, bool enabled, const char *code) {
+#ifdef PD_ARMGBA
+  size_t count = (size_t)index + 1;
+  if (index == UINT_MAX || !count || count > SIZE_MAX / sizeof(char *))
+    return;
+  if (gameBoy) {
+    mgba_retro_cheat_set(index, enabled, code);
+    return;
+  }
+  size_t updatedCount = cheatCodeCount > count ? cheatCodeCount : count;
+  char **updated = malloc(updatedCount * sizeof *updated);
+  if (!updated)
+    return;
+  if (cheatCodeCount)
+    memcpy(updated, cheatCodes, cheatCodeCount * sizeof *updated);
+  if (updatedCount > cheatCodeCount)
+    memset(updated + cheatCodeCount, 0, (updatedCount - cheatCodeCount) * sizeof *updated);
+  char *copy = enabled && code ? strdup(code) : NULL;
+  if (enabled && code && !copy) {
+    free(updated);
+    return;
+  }
+  updated[index] = copy;
+
+  struct CheatSet candidate;
+  if (!pd_arm_cheats_build(updated, updatedCount, &candidate)) {
+    free(copy);
+    free(updated);
+    return;
+  }
+  char *old = index < cheatCodeCount ? cheatCodes[index] : NULL;
+  cheatsClear(&cheats, gba);
+  cheats = candidate;
+  free(old);
+  free(cheatCodes);
+  cheatCodes = updated;
+  cheatCodeCount = updatedCount;
+#else
+  (void)pd_cheats_set(&pdCheats, haveGame ? core : NULL, index, enabled, code);
+#endif
+}
+
 RETRO_API bool retro_load_game(const struct retro_game_info *g) {
+#ifndef PD_ARMGBA
+  pd_cheats_reset(&pdCheats, haveGame ? core : NULL);
+#endif
   /* LANGUAGE's AUTO with no game language the menus have: the frontend's. */
   unsigned lang = RETRO_LANGUAGE_ENGLISH;
   if (realEnv && realEnv(RETRO_ENVIRONMENT_GET_LANGUAGE, &lang))
@@ -1448,6 +1676,7 @@ RETRO_API bool retro_load_game(const struct retro_game_info *g) {
   pd_look_apply(&game, &settings); // DARK MODE (pd_game_detect applied the game's windows with no settings)
   autoRunFlip = 0;
   read_options(); // the frontend's ASPECT, over the file's own
+  camera_reset();
   // A resident frontend loads the core again in the same process: nothing of the last game may survive.
   memset(&snap, 0, sizeof snap);
   memset(&hudState, 0, sizeof hudState);
@@ -1521,10 +1750,6 @@ RETRO_API bool retro_load_game(const struct retro_game_info *g) {
     ovScratch = calloc((size_t)CANVAS_MAX_W * CANVAS_MAX_H, sizeof *ovScratch);
   pd_ui_init(&ui, &settings);
   ui.handheldDex = ui.handheldParty = ui.guideController = ui.shoulderTabs = true;
-  if (polishedActions) {
-    pd_binput_init(&polishedInput, &game, pd_lr_read_memory, NULL, core);
-    ui.battleInput = &polishedInput;
-  }
   memset(&host, 0, sizeof host);
   host.hideScreenMode = true;
   host.hasQuickMenu = true;
@@ -1537,8 +1762,18 @@ RETRO_API bool retro_load_game(const struct retro_game_info *g) {
   host.hasCoreRows = true; // AUTO-RUN, DARK MODE, RESET SETTINGS
   host.hasFlightArea = freeFlight;
   host.flightSupported = freeFlight; // FLY STYLE / FLIGHT AREA / FLY ON (SCENIC needs scenic_ok, else classic)
-  host.itemCanUse = polishedActions ? polished_potion : NULL;
   host.expandGame = wideSupported;
+  const struct pd_lr_gameplay_env gameplayEnv = {
+      .core = core, .game = &game, .settings = &settings, .ui = &ui, .snap = &snap, .host = &host,
+      .rom = romData, .romSize = romLen, .romCrc = crc, .dataDir = *pdDir ? pdDir : NULL,
+      .gba = PD_BE_IS_GBA(), .wideKnown = wideSupported, .fieldKnown = fieldKnown,
+      .fieldFlags = &fieldFlags, .companion = &companion,
+      .read = pd_lr_read_memory, .write = pd_lr_write_memory, .romWrite = pd_lr_write_rom, .memoryCtx = core,
+      .notice = gameplay_notice, .snapshot = gameplay_snapshot,
+  };
+  pd_lr_gameplay_init(&gameplay, &gameplayEnv, polishedActions);
+  if (polishedActions)
+    host.itemCanUse = polished_potion;
   host.count = 1;
   host.labels[0] = "HOST";
   snprintf(host.values[0], 40, "PokeDaisy core");
@@ -1552,6 +1787,7 @@ RETRO_API bool retro_load_game(const struct retro_game_info *g) {
 /** After a state load or a reset the game is another one: nothing the layer had started may finish in it (a FLY's warp,
  * the bike's registered item put back, a Game Boy action withdrawn), and EXPAND's RAM history is from before the jump. */
 static void layer_jump(void) {
+  camera_reset();
   takeOff = flightFrame = false;
   scenicAsk = 0;
   pk_flight_reset();
@@ -1569,10 +1805,7 @@ static void layer_jump(void) {
   gameKeyFrames = 0;
   shortcutExclusive = false;
   shortcutBlocked = polishedActions ? held : 0;
-  if (polishedActions) {
-    pd_binput_init(&polishedInput, &game, pd_lr_read_memory, NULL, core);
-    ui.battleChoosingMove = ui.battleChoosingMon = false;
-  }
+  pd_lr_gameplay_jump(&gameplay, polishedActions);
   gbWildHeld = gbf != NULL; // a state taken while OFF carries the held rates: put back once when ON
 }
 
@@ -1597,18 +1830,29 @@ RETRO_API bool retro_unserialize(const void *d, size_t n) {
       memcpy(now, keep, saveSize);
   }
 #endif
-  if (r && haveGame)
+  if (r && haveGame) {
+#ifndef PD_ARMGBA
+    pd_cheats_refresh(core);
+#endif
     layer_jump();
+  }
   return r;
 }
 
 RETRO_API void retro_reset(void) {
   mgba_retro_reset();
-  if (haveGame)
+  if (haveGame) {
+#ifndef PD_ARMGBA
+    pd_cheats_refresh(core);
+#endif
     layer_jump();
+  }
 }
 
 RETRO_API void retro_unload_game(void) {
+#ifndef PD_ARMGBA
+  pd_cheats_reset(&pdCheats, haveGame ? core : NULL);
+#endif
   pk_flight_configure(NULL, 0);
   pd_flight_area_end();
   pk_flight_set_area(NULL, 0);
@@ -1786,6 +2030,7 @@ RETRO_API void retro_run(void) {
   apply_panel_option();  // so can its window: the canvas is laid out for the panel again when that changes
   zoom_host_update();    // the companion's ZOOM list follows the game's size and the window
   canvas_update(true);   // the companion's ASPECT / ZOOM may have changed: resize only when it does
+  camera_sync();
   quickBtn = key_of(settings.quickBtn);
   companionBtn = key_of(settings.companionBtn);
   hudBtn = key_of(settings.hudBtn);
@@ -1793,12 +2038,13 @@ RETRO_API void retro_run(void) {
   // quick menu, HUD cursor), where a frontend that refreshes the pad in its poll left every button frozen.
   PD_BE_INPUT_POLL();
   poll_keys();
+  camera_poll();
   shortcutBlocked &= held;
-  const bool fieldRunning = polishedActions && polishedInput.field.result == PD_FIELD_RUNNING;
-  const bool inputRunning = polishedActions && pd_binput_exclusive(&polishedInput);
+  const bool fieldRunning = polishedActions && gameplay.input.field.result == PD_FIELD_RUNNING;
+  const bool inputRunning = gameplay.battleActions && pd_binput_exclusive(&gameplay.input);
   if (fieldRunning && down(B)) {
-    pd_binput_cancel(&polishedInput);
-    notice(pd_field_input_message(&polishedInput.field));
+    pd_binput_cancel(&gameplay.input);
+    notice(pd_field_input_message(&gameplay.input.field));
   }
   const bool airborne = freeFlight && pk_flight_state() != PK_FLIGHT_IDLE;
   if (inputRunning || airborne)
@@ -1997,8 +2243,8 @@ RETRO_API void retro_run(void) {
       if (polishedActions) {
         quickOpen = false;
         shortcutBlocked |= held; // the A that picked it stays out of the game
-        if (!pd_binput_field_start(&polishedInput, PD_FIELD_FLY, 0, 0))
-          notice(pd_field_input_message(&polishedInput.field));
+        if (!pd_binput_field_start(&gameplay.input, PD_FIELD_FLY, 0, 0))
+          notice(pd_field_input_message(&gameplay.input.field));
       } else
         flyAsk = 1; // answered below, between two frames
     } else if (down(A) && !quick[quickSel].why && quick[quickSel].action == QUICK_REPEL && repelKindCount > 1) {
@@ -2093,11 +2339,11 @@ RETRO_API void retro_run(void) {
       const char *why = pd_field_input_reason(game.sha1, pd_lr_read_memory, core);
       if (why)
         notice(why);
-      else if (pd_binput_field_start(&polishedInput, ui.bagSelected >= 0 ? PD_FIELD_ITEM : PD_FIELD_BAG,
+      else if (pd_binput_field_start(&gameplay.input, ui.bagSelected >= 0 ? PD_FIELD_ITEM : PD_FIELD_BAG,
                                     ui.bagItemShown, 0))
         companion = false;
       else
-        notice(pd_field_input_message(&polishedInput.field));
+        notice(pd_field_input_message(&gameplay.input.field));
     } else if (mapHandled) {
       if (closeMap) companion = false;
     } else if (backing && ui.tab == PD_TAB_BAG && ui.bagTabs && ui.overlay == PD_OVERLAY_NONE) {
@@ -2171,6 +2417,7 @@ RETRO_API void retro_run(void) {
         }
       } else if (partySummary) {
         pd_ui_party_summary_control(&ui, &snap, down(RIGHT) - down(LEFT), down(DOWN) - down(UP), down(A), down(SELECT));
+        focusId = ui.focusId;
       } else if (bag_browsing(&ui)) {
         if (down(SELECT)) {
           pd_ui_bag_cycle_sort(&ui);
@@ -2198,7 +2445,12 @@ RETRO_API void retro_run(void) {
         }
       }
     }
-    switch (pd_ui_take_action(&ui)) {
+    enum pd_action action = pd_ui_take_action(&ui);
+    if (PD_BE_IS_GBA() && action == PD_ACTION_SETTINGS_CHANGED)
+      pd_lr_gameplay_action(&gameplay, action);
+    else if (PD_BE_IS_GBA() && pd_lr_gameplay_action(&gameplay, action))
+      action = PD_ACTION_NONE;
+    switch (action) {
     case PD_ACTION_ITEM_PICK:
       if (polishedActions && polished_potion(ui.itemId) && !ui.itemGive) {
         const char *why = pd_field_input_reason(game.sha1, pd_lr_read_memory, core);
@@ -2219,7 +2471,7 @@ RETRO_API void retro_run(void) {
       break;
     case PD_ACTION_ITEM_APPLY:
       if (polishedActions && !pd_field_input_reason(game.sha1, pd_lr_read_memory, core) &&
-          pd_binput_field_start(&polishedInput, PD_FIELD_HEAL, ui.itemId, ui.itemSlot))
+          pd_binput_field_start(&gameplay.input, PD_FIELD_HEAL, ui.itemId, ui.itemSlot))
         companion = false;
       else if (polishedActions)
         notice("Potion unavailable");
@@ -2261,7 +2513,7 @@ RETRO_API void retro_run(void) {
       ff = false;
     rewinding = got && th.mode == RETRO_THROTTLE_REWINDING;
   }
-  if (polishedActions && companion && pd_binput_busy(&polishedInput))
+  if (gameplay.battleActions && companion && pd_binput_busy(&gameplay.input))
     companion = false; // The native battle / Bag / party resumes with the selected action.
   bool paused = companion || hudFocus || (quickOpen && !flyAsk);
   const bool expanded = wideSupported && settings.aspect != PD_ASPECT_ORIGINAL;
@@ -2282,13 +2534,13 @@ RETRO_API void retro_run(void) {
       pd_settings_save(&settings, settingsPath);
       notice("Wild encounters restored");
     }
-    const bool fieldStarted = polishedActions && polishedInput.field.result == PD_FIELD_RUNNING;
-    if (polishedActions) {
+    const bool fieldStarted = polishedActions && gameplay.input.field.result == PD_FIELD_RUNNING;
+    if (gameplay.battleActions) {
       if (rewinding)
-        pd_binput_cancel(&polishedInput);
+        pd_binput_cancel(&gameplay.input);
       else
-        shortcutKeys = pd_binput_tick(&polishedInput, &shortcutExclusive);
-      shortcutExclusive |= inputRunning || (!rewinding && (shortcutKeys || pd_binput_exclusive(&polishedInput)));
+        shortcutKeys = pd_binput_tick(&gameplay.input, &shortcutExclusive);
+      shortcutExclusive |= inputRunning || (!rewinding && (shortcutKeys || pd_binput_exclusive(&gameplay.input)));
       if (rewinding)
         shortcutKeys = 0;
       if (shortcutExclusive)
@@ -2306,8 +2558,8 @@ RETRO_API void retro_run(void) {
     if (freeFlight)
       pk_flight_tick(core);
     PF_T(pb);
-    if (fieldStarted && polishedInput.field.result != PD_FIELD_RUNNING && polishedInput.field.result != PD_FIELD_CANCELLED) {
-      notice(pd_field_input_message(&polishedInput.field));
+    if (fieldStarted && gameplay.input.field.result != PD_FIELD_RUNNING && gameplay.input.field.result != PD_FIELD_CANCELLED) {
+      notice(pd_field_input_message(&gameplay.input.field));
       snapshot();
     }
     pf_add(PF_RUN, pb - pa);
@@ -2339,8 +2591,10 @@ RETRO_API void retro_run(void) {
     PD_BE_AUDIO(silence, 549);
   }
 
-  if (!snap.valid || (companion && !wasCompanion) || (!companion && frames % 30 == 0))
+  if (!snap.valid || (companion && !wasCompanion))
     snapshot();
+  pd_lr_gameplay_frame(&gameplay, frames);
+  pd_lr_gameplay_jobs(&gameplay);
   companionWas = companion;
   frames++;
 
@@ -2532,6 +2786,7 @@ RETRO_API void retro_run(void) {
     host.hasState = false;
     host.flightReady = freeFlight && fly_flyer(&snap) >= 0; // MAP's TAKE OFF / LAND
     host.flying = freeFlight && pk_flight_state() != PK_FLIGHT_IDLE;
+    pd_lr_gameplay_sync_host(&gameplay);
     memset(cvs, 0, (size_t)CW * CH * sizeof *cvs);
     // Use the Dex's compact font throughout the GBC Companion. Restore the cart font for the in-game HUD.
     const bool gen2 = game.cfg && game.cfg->gb && game.cfg->gb->gen == 2;

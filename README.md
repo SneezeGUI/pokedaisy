@@ -111,6 +111,9 @@ EXPAND works in every Gen 3 game, many hacks and the Game Boy's Red, Blue, Yello
   reusable TMs, field moves without HMs, an EXP share for the whole party, a level cap at the next boss's top level,
   a keep-away spray that refills itself, no low-health beep, no poison damage while walking, auto-run, instant text.
 - **Shaders** (LCD, scanlines, CRT, GBA colours, edge smoothing), themes, dark mode, overlays.
+- **Cheats**: GBA GameShark, Action Replay and CodeBreaker codes, DS Action Replay, RetroArch `.cht` / mGBA
+  `.cheats` imports and per-game switches, with the master switch off by default. The Linux program also supports
+  GB/GBC GameShark, Game Genie and VBA codes.
 - **Controls**: remap everything, touch controls you lay out yourself (or a Delta skin), any controller.
 - **DS games**: the touch screen on the bottom screen, or in five layouts on one, upscaled 2x to 8x.
 - **Tools**: link play (two to four games on one cable), a save editor (with what your Pokédex is missing), save trades (and trade and back for trade evolutions), Pal Park from a GBA game to a DS one, Poké Transfer on to Black and White, one collection of every save's Pokémon, BPS patching.
@@ -170,6 +173,13 @@ offers each new version by itself. Guide: [Install and first setup](https://poke
 | Cores for RetroArch, on an ARM handheld | [`pokedaisy-libretro-aarch64.zip`](https://github.com/lidor30/pokedaisy/releases/latest/download/pokedaisy-libretro-aarch64.zip) |
 
 Guide: [Install on Linux, Steam Deck and handhelds](https://pokedaisy.com/docs/linux-install/).
+
+The standalone Linux program has per-CRC cheat lists and in-game/library cheat editors, plus independent filter,
+grid, smoothing, GBA-colour and unlit effects, built-in DAISY/BEZEL borders, scaling and output presets, VSYNC,
+game/fast-forward speed choices and an FPS/CPU readout. Heavy CPU effects are not guaranteed to sustain 60 FPS.
+RetroArch overlay import and DSperate high-resolution 3D/CPU boost are not implemented there; changing the output
+resolution does not change the DS's internal 3D resolution. See the [Linux manual](docs/manual/linux.md) for the
+controls, formats and engine limitations.
 
 ### Nintendo 3DS
 
@@ -332,8 +342,10 @@ only: no games, ROMs or game content are sold or handed out.
 
 See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
-A Linux build for handhelds (SDL2, the same mGBA core and the 3DS port's companion) is in early
-testing: [linux/README.md](linux/README.md).
+A Linux build for desktops and handhelds is in early testing: an SDL2 frontend and three libretro
+cores (armGBA for GBA, mGBA for GB/GBC and DSperate for DS), using the 3DS port's shared companion
+code. See [linux/README.md](linux/README.md). The [Linux desktop parity handoff](docs/LINUX_HANDOFF.md)
+has the current developer setup, verification evidence and known limitations.
 
 <details>
 <summary><strong>AI tooling note</strong></summary>

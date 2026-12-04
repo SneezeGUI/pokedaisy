@@ -18,6 +18,8 @@
 #define retro_unload_game mgba_retro_unload_game
 #define retro_unserialize mgba_retro_unserialize
 #define retro_reset mgba_retro_reset
+#define retro_cheat_reset mgba_retro_cheat_reset
+#define retro_cheat_set mgba_retro_cheat_set
 #define retro_load_game_special mgba_retro_load_game_special
 /* (The prefix is mGBA's for both: it is the name pd_libretro.c calls them by.) */
 
@@ -33,6 +35,8 @@
 #undef retro_unload_game
 #undef retro_unserialize
 #undef retro_reset
+#undef retro_cheat_reset
+#undef retro_cheat_set
 #undef retro_load_game_special
 
 #ifndef PD_ARMGBA

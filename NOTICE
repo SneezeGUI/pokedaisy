@@ -122,6 +122,23 @@ The app shows every license below in full under Settings > LICENSES.
   License; xBRZ, Copyright (C) Zenju, GNU GPL 3.0 (from HqMAME); ScaleFX,
   Copyright (c) 2016 Sp00kyFox, MIT License
   (third_party/licenses/libretro-shaders.txt).
+- Additional smoothing algorithms in linux/display_shader.c and the Linux GPU renderer:
+  SHARP-BILINEAR by Themaister, public domain, from libretro/common-shaders
+  interpolation/shaders/sharp-bilinear.cg at commit 9c0d839a19651dffc9898da7673574a20fb39415;
+  CAS 1.20190610, Copyright (c) 2017-2019 Advanced Micro Devices, Inc., MIT License,
+  from GPUOpen-Effects/FidelityFX-CAS ffx-cas/ffx_cas.h at commit
+  9fabcc9a2c45f958aff55ddfda337e74ef894b7f
+  (third_party/licenses/AMD-FidelityFX-CAS-MIT.txt); HQ3X, Copyright (C) 2003
+  Maxim Stepin, Copyright (C) 2010 Cameron Zemek, Copyright (C) 2011 Francois
+  Gannaz and Copyright (C) 2014 Jules Blok, GNU LGPL 2.1 or later, adapted from
+  grom358/hqx src/hq3x.c, src/common.h and src/init.c at commit
+  a1c7d415f4bb7b947c4c2e47faf220b0148f4bac and libretro/glsl-shaders
+  hqx/shader-files/hqx-pass1.glsl / hqx-pass2.glsl and hqx/resources/hq3x.png at
+  commit a35069864b4bf30f8c8e740d57206543fb7e745e. Under LGPL 2.1 section 3,
+  PokeDaisy explicitly elects GPL version 3 for the HQ3X-derived work, not a
+  GPL-2.0-only combination. The full upstream CPU/GLSL sources, original LUT and
+  verification generator are in third_party/hqx and packaged under licenses/hqx;
+  no GPL-2.0-only Gambatte code is included or linked (third_party/licenses/hqx-LGPL-2.1.txt).
 - Pixel Operator font (app/src/main/assets/fonts), by Jayvee Enaguas,
   CC0 1.0 (public domain dedication).
 - Atkinson Hyperlegible (app/src/main/assets/fonts, website/public/fonts: the manual's

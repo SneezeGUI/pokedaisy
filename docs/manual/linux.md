@@ -186,6 +186,12 @@ pixels at every step, not resampled with the picture, so it stays as sharp at `1
 sits right under it, `ON` by default: battles, conversations, text boxes and menus ease back in to `1x`, and the
 field eases back out to your step. Each game keeps its own, and a window too small for a step doesn't offer it.
 
+`LOOK AROUND` is in the host's in-game menu and the library's `SETTINGS`, not the companion's `SETTINGS`. It is `ON`
+by default for Game Boy and GBA games. With `EXPAND` active, push the right stick to move the view; let go and it stays
+there. Walking with the stick released recenters the view on your character, and whenever text, a battle or a menu pulls
+the view in close, that close view recenters it too. Set `LOOK AROUND` to `OFF` to disable right-stick movement. This
+does not add a DS free camera.
+
 DS games get the same on the Windows build, drawn by the app's own melonDS engine: the screen sits in the middle of the
 window and the overworld is drawn out to the edges. Battles stay wide too. `ZOOM` steps the whole wide picture out by
 `1.25x`, `1.5x` and `2x` there, so both screens, the HUD and the touch window keep their places. The HUD is drawn after
@@ -217,17 +223,36 @@ and `HACKS`.
 | --- | --- |
 | D-pad | Moves through the games. Up from the top row reaches the views and the header's buttons, left reaches the rail. |
 | A | Plays the game. |
-| B | The game's menu: `PLAY`, `FAVORITE` or `UNFAVORITE`. |
+| B | The game's menu: `PLAY`, `FAVORITE` or `UNFAVORITE`, `CHEATS` and `CANCEL`. |
 | Y | `SETTINGS`. |
 | X | Switches between covers and a list. |
 | L, R | The previous or next view. |
 | START, or START and SELECT together, or Menu / Guide | Closes PokeDaisy (it asks first). |
 
 The header's first button sorts the games by name or by when you last played them; favorites always come first.
-`SETTINGS` holds `DARK MODE`, `THEME` and `ASPECT` (shared with the companion in your games) and the program's own
-`LCD FILTER`, `FF SPEED`, `REWIND` and `A/B BUTTONS`. `BUTTON COLORS` paints the button legend like your device's
-buttons: `RED A` (the app's colours) or `GREEN A` (green A, red B, blue X, yellow Y). `TOOLS` lists the save tools that
-are coming to this version.
+`SETTINGS` holds `DARK MODE`, `THEME` and `ASPECT` (shared with the companion in your games), the program's own
+`FILTER`, `FF SPEED`, `REWIND`, `AUTO RESUME`, `A/B BUTTONS`, `CONTROLLER`, `KEYBOARD`, `LOOK AROUND`, `CHEATS`,
+`GAME OVERLAY`, `GRID`, `SMOOTHING`, `GBA COLORS`, `UNLIT`, `ASPECT PLACEMENT`, `FINAL SCALE`, `WINDOW`, `OUTPUT`, `VSYNC`,
+`FPS / CPU` and `GAME SPEED`. The `CHEATS` row here changes the master switch; use a game's B menu to edit its list.
+`BUTTON COLORS` paints the button legend like your device's buttons: `RED A` (the app's colours) or `GREEN A`
+(green A, red B, blue X, yellow Y). `TOOLS` opens the save editor and save trading without leaving the app-style
+game list for normal browsing.
+
+### Save editor and trade saves
+
+`SAVE EDITOR` and `TRADE SAVES` support retail English/European FireRed, LeafGreen, Ruby, Sapphire and Emerald saves.
+Game Boy, Game Boy Color and DS saves, Japanese layouts, and expansion hacks with a different save layout are rejected
+rather than opened as if they were supported. Pick a supported GBA game with A and go back with B.
+
+In the editor, SELECT steps through POKéMON, BAG and TRAINER, L/R changes boxes or pockets, A moves or edits, Y opens
+a Pokémon's details, and X asks to write. Box names and nicknames use the SDL keyboard: Enter accepts and Escape cancels.
+In a trade, A marks a Pokémon on each side, X changes side, Y trades, and SELECT asks to write both saves.
+
+The emulator is closed while these tools run. Writes use verified backups, atomic replacement and read-back checks;
+a save changed since it was opened is rejected, and a two-save trade is rolled back if either write fails. Automatic
+resume files for affected games are marked fresh so an old state cannot overwrite edited progress. Unsaved changes ask
+for confirmation even after leaving through the pointer rail or closing the SDL window. Closing a tool discards its
+in-memory session before normal game launching resumes, and ROM headers are revalidated when it is reopened.
 
 **Covers.** A game shows the box art your firmware's scraper saved for it (EmulationStation's `images` folder beside the
 games), and your favorites and last played games from that list come along too. A game without one gets its console's
@@ -240,6 +265,97 @@ Delete a file in `covers` to have that game looked up again.
 **Filling the screen.** Games start on `EXPAND`, the picture rebuilt out to the screen's edges. `ASPECT` in `SETTINGS`
 (or the companion's) switches back to `ORIGINAL`.
 
+## Cheats
+
+Open a game's list from the game list with B, then choose `CHEATS`. In a running game, open the host menu and choose
+`CHEATS` there. Both open the same editor for that exact ROM.
+
+`MASTER CHEATS` starts `OFF`. No code reaches the core until both this master switch and the individual cheat are
+`ON`; turning the master off clears the core's codes without throwing away each cheat's own setting. The master is
+kept in `DATA/host.ini`. Each game's list is kept in the Android-compatible mGBA format at
+`DATA/cheats/NNNNNNNN.cheats`, where `NNNNNNNN` is the ROM's eight-digit lowercase CRC32, not its file name. Renaming
+a ROM therefore keeps its list, while changing its bytes selects a different list. `DATA` is the data folder chosen
+at launch.
+
+A typed or pasted cheat starts `ON` after every line passes validation. Imported cheats always start `OFF`, even if
+the source file says they were enabled. To import, put RetroArch `.cht` or mGBA `.cheats` files in
+`DATA/cheats/import`, then choose `IMPORT FROM DATA/cheats/import` and select a file. Empty files and files over
+1 MiB are rejected. Duplicates are not added again; valid cheats from a partly invalid file come in, and the result
+reports duplicates and bad cheats.
+
+With a controller, use the D-pad to choose a row and A to activate it, toggle the master or a cheat, or import the
+selected file. Y opens `ADD CHEAT` directly. X on a cheat opens its removal page; choose `REMOVE PERMANENTLY` and
+press A to confirm, or B to keep it. B goes back from the other pages. On the GBA add page, Left/Right or A on `TYPE`
+cycles `AUTO`, `GAMESHARK`, `ACTION REPLAY` and `CODEBREAKER`.
+
+`NAME` and `CODE` open the keyboard editor. For a multiline code, Enter inserts a new line, Ctrl+Enter accepts the
+text, Escape cancels and Backspace deletes. Accepting the text returns to the add page: choose `VALIDATE AND SAVE`
+to save it. The single-line name editor uses Enter to accept and Escape to cancel.
+
+The accepted formats and their limits depend on the console:
+
+- **GB/GBC (Linux, beyond Android's cheat support):** eight-digit GameShark codes, Game Genie `XXX-XXX` and
+  `XXX-XXX-XXX`, and VBA `AAAA:VV` RAM writes. There is no `TYPE` row.
+- **GBA:** GameShark (including the Action Replay v1/v2 format), Action Replay v3 and CodeBreaker. The editor checks
+  strict line syntax only. Saving a code does **not** prove that the armGBA engine accepts its instructions,
+  encryption or behavior, so a syntactically valid cheat can still fail or be unsupported.
+- **DS:** Action Replay DS, as lines containing two eight-digit hexadecimal words. DSperate runs the supported
+  Action Replay instructions at VBlank, but C2 native-code injection and C4 self-modifying-code forms are not
+  supported; malformed instructions, unsupported operations and runaway loops can stop a code. Word-pair syntax
+  validation is not a guarantee that every Action Replay code works.
+
+> [!WARNING]
+> Cheats can corrupt a save, particularly codes that change items, Pokémon or story flags. Keep your own backup
+> before experimenting. The Linux host makes its normal save backup before a game opens (in
+> `saves/pokedaisy-backups`, newest 10 kept), but that does not make a cheat safe or undo changes already saved.
+
+## Display, output and speed
+
+The library's `SCREEN` settings and the in-game host menu expose the same host graphics controls. `FILTER`, `GRID`,
+`SMOOTHING`, `GBA COLORS` and `UNLIT` are independent settings, not one combined filter choice. The CPU passes stack
+in this order: GBA color correction, smoothing, unlit-screen effect, then the selected filter.
+
+| Setting | Choices and behavior |
+| --- | --- |
+| `FILTER` | `NONE` (default), `LCD`, `LCD PAPER`, `SCANLINES` or `CRT`. |
+| `GRID` | `MEDIUM` (default), `SOFT` or `STRONG`; controls the LCD/LCD Paper grid strength. |
+| `SMOOTHING` | `OFF` (default), `SCALE2X`, `XBR`, `XBRZ`, `SCALEFX`, `SHARP-BIL.`, `CAS` or `HQ3X`; reshapes or sharpens pixel-art edges before the later passes. |
+| `GBA COLORS` | `OFF` (default) or `ON`; applies the GBA color transform independently of the filter. |
+| `UNLIT` | `OFF` (default) or `ON`; simulates an unlit GBA screen and can be combined with the other passes. |
+| `ASPECT PLACEMENT` | `FIT` (default) preserves aspect at any scale; `ORIGINAL` centers the source at 1:1 and can crop it; `INTEGER` uses the largest whole scale that fits, falling back to `FIT` when the source is larger than the output; `STRETCH` fills the output without preserving aspect. |
+| `FINAL SCALE` | `NEAREST` (default) or `LINEAR`, applied by SDL to the final source-to-window scale, independently of the CPU effects. |
+| `GAME OVERLAY` | `OFF` (default), the procedural `DAISY` border or the plain dark `BEZEL`, drawn around the placed game without covering it. |
+| `FPS / CPU` | `OFF` (default) or `ON`; the overlay is half its former size and shows emulated (`EMU`) and presented (`OUT`) FPS plus average active CPU work in milliseconds over a tumbling two-second window. Active work excludes timer sleeps and `SDL_RenderPresent`/vsync waits; it is not a whole-system CPU percentage. The separate `POCKET_PERF=1` diagnostic logger reports every five seconds. |
+
+`SHARP-BIL.` is sharp-bilinear: a nearest-neighbour integer prescale followed by bilinear interpolation of the
+remaining fractional scale. `CAS` is AMD FidelityFX Contrast Adaptive Sharpening; it adjusts local contrast and is
+not FSR or an AI upscaler. `HQ3X` applies the HQx 3x neighbourhood-pattern and lookup-table
+interpolation. Sharp-bilinear and CAS use bounded host intermediates up to 3x; HQ3X always renders its algorithm at
+3x before the normal final scale.
+
+These effects use bounded CPU intermediate buffers rather than a full-window chain for every pass. Heavy smoothing,
+lighting and filter combinations are still **not guaranteed to sustain 60 FPS**; use the `FPS / CPU` readout to check
+both emulation and presentation on your device.
+
+All smoothing runs on the CPU by default, and `SCALE2X` and `XBR` always use it. `POCKET_SMOOTHING_GPU=1` is only an
+opt-in diagnostic for `XBRZ`, `SCALEFX`, `SHARP-BIL.`, `CAS` and `HQ3X`, not a new graphics setting or a performance
+promise. If OpenGL is unavailable or fails, the complete CPU smoothing pipeline runs instead. The later unlit-screen
+and filter passes stay in the same order either way. FSR and AI smoothing are not included.
+
+`WINDOW` chooses `WINDOWED` or `FULLSCREEN`. `OUTPUT` chooses `1280 x 720 @ 60 Hz`, `1920 x 1080 @ 60 Hz` (the
+default), `2560 x 1440 @ 60 Hz` or `3840 x 2160 @ 60 Hz`. In a window it sets the window size; fullscreen asks SDL
+for the closest supported display mode. `VSYNC` is `AUTO` by default: it uses refresh pacing when the display and
+renderer support a suitable rate and timer pacing otherwise. `OFF` disables vertical sync. Neither the output preset
+nor VSYNC is a 60 FPS performance guarantee.
+
+`GAME SPEED` offers `0.25x`, `0.5x`, `1x` (default), `1.5x`, `2x`, `3x` and `4x`. Held fast-forward has its own
+`FF SPEED`: `1.5x`, `2x`, `3x`, `4x`, `5x`, `6x`, `8x`, `10x` or `MAX` (default). Actual speed still depends on the
+core and device keeping up.
+
+Linux currently has only the two built-in borders above: **RetroArch overlay import is not implemented**. The Linux
+DS core is DSperate, and **high-resolution internal 3D and DS CPU boost are not implemented** there. In particular,
+`OUTPUT` is the host's window/display resolution, not the DS game's internal 3D resolution.
+
 ## Moving a save you already have
 
 The program keeps a game's save in its data folder's `saves` folder, named after the whole ROM file name plus
@@ -250,8 +366,11 @@ game's. If both are there, the ROM's own name wins. It's the game's own battery 
 emulator works, a RetroArch `.srm` included once it ends in `.sav`. Keep a copy of your old save somewhere else first.
 
 Before a game opens, PokeDaisy backs its save up into `saves/pokedaisy-backups` and keeps the newest 10 copies.
-Save states are in `states` and belong to the core that made them: a GBA state from another emulator, or from the
-other core, won't load.
+There are ten state slots per game. Slot 1 keeps the old `.ss` name; slots 2-10 add `.slotN` before `.ss`, with
+thumbnails and one-level undo for saving and loading. State files still belong to the core that made them: a GBA state
+from another emulator or the other core won't load. Optional `AUTO RESUME` uses a separate clean-exit state only when
+its battery image still matches. `--import-save FILE` (or `--restore-save FILE`) validates and atomically replaces a
+battery save after its normal backup, and prevents stale resume data from replacing the imported progress.
 
 ## Controls
 
@@ -261,10 +380,13 @@ as long as the firmware's controller layout is Nintendo (its default). If that f
 `A/B BUTTONS` to `SWAPPED` in the menu. If you set `A/B BUTTONS` to `SWAPPED` on ROCKNIX with an earlier version to
 get A on the button marked A, set it back to `NORMAL`. Controllers can be plugged in or pulled out while you play.
 
-On a keyboard: arrows move, Z is A, X is B, Enter is START, Backspace is SELECT, Q and E are L and R, Tab is X and F
-is Y. Hold Space to fast forward and R to rewind, F2 saves a state, F4 loads it, and Escape opens the menu. Every one
-of those keys can be changed in the menu's `KEYBOARD` page, or in the game list's `SETTINGS` > `KEYBOARD` before you start a game. A mouse or a touch screen reaches the companion and the HUD:
-clicking a tab, the gear, a row or a button presses it, as `ENTER` on it would.
+On a keyboard: arrows move, Z is A, X is B, Enter is START, Backspace is SELECT, Q and E are L and R, 1 and 2 are
+L2 and R2, 3 and 4 are L3 and R3, Tab is X and F is Y. Hold Space to fast forward and R to rewind. F2 saves a state,
+F4 loads it, F3 undoes a save, F6 undoes a load, the brackets select the previous/next slot, and Escape opens the menu.
+Every action can be changed in `KEYBOARD`, or in the game list's `SETTINGS` before you start a game. `CONTROLLER` offers
+the same actions on SDL buttons and triggers; a conflicting binding moves off its old control, B cancels and SELECT
+clears. The left stick stays a D-pad alias. A mouse or a touch screen reaches the companion and the HUD: clicking a tab,
+the gear, a row or a button presses it, as `ENTER` on it would.
 
 The companion and the quick menu work as in the cores everywhere: X opens the [companion](companion.md), L3 opens the
 quick menu over the game (PC, FLY, the keep-away spray, BIKE, WILD ENCOUNTERS, COMPANION), and both buttons can be
@@ -308,13 +430,21 @@ pauses while it's open.
 | Row | What it does |
 | --- | --- |
 | `RESUME` | Back to the game. |
-| `SAVE STATE`, `LOAD STATE` | One save state for the game. `LOAD STATE` asks first. Game Boy Advance states made before this version don't load. |
-| `HOTKEYS` | Buttons for fast-forward, rewind and states (below). |
-| `KEYBOARD` | Which key does what (below). |
+| `SAVE STATE`, `LOAD STATE` | Uses the selected of ten slots; Left/Right changes it. `LOAD STATE` asks first. Older incompatible GBA states don't load. |
+| `HOTKEYS` | Buttons for speed, rewind, states, undo and slot switching. |
+| `KEYBOARD`, `CONTROLLER` | Which key or controller control does what. |
+| `STATE SLOTS` | Choose a slot and see its thumbnail. |
+| `UNDO SAVE`, `UNDO LOAD` | Restore the slot's previous contents, or the live state from before the last load. |
+| `AUTO RESUME` | Save a separate state on clean exit and resume only while its battery image matches. |
 | `REWIND` | `ON` keeps the last 20 seconds or so to rewind through. |
-| `FF SPEED` | How fast fast-forward goes: `MAX`, or 2x to 8x. |
-| `LCD FILTER` | A screen texture like a handheld's. |
+| `FF SPEED`, `GAME SPEED` | Fast-forward and normal-play speed choices; see [Display, output and speed](#display-output-and-speed). |
+| `FILTER`, `GRID`, `SMOOTHING`, `GBA COLORS`, `UNLIT` | Independent stackable display effects, CPU by default. |
+| `ASPECT PLACEMENT`, `FINAL SCALE` | Game placement and nearest/linear final output scaling. |
+| `WINDOW`, `OUTPUT`, `VSYNC`, `FPS / CPU` | Window/fullscreen and output preset, vertical sync, and performance readout. |
+| `GAME OVERLAY` | `OFF`, `DAISY` or `BEZEL`. |
+| `CHEATS` | Opens the current ROM's cheat editor and master switch (off by default). |
 | `A/B BUTTONS` | `NORMAL` or `SWAPPED`, for devices whose A and B are the other way round. |
+| `LOOK AROUND` | `ON` allows right-stick look-around with `EXPAND` on GB/GBA; `OFF` disables it. |
 | `QUIT` | Leave the game (`QUIT TO GAME LIST` when you picked it from the list). It asks first. |
 
 ### Hotkeys
@@ -325,6 +455,7 @@ button each:
 - `FAST FORWARD`: the game runs fast while you hold SELECT and the button. R2 to start with.
 - `REWIND`: the game runs backwards while you hold SELECT and the button, with `REWIND` set to `ON`. L2 to start with.
 - `SAVE STATE` and `LOAD STATE`: one press each, with SELECT held. Off to start with.
+- `UNDO SAVE`, `UNDO LOAD`, `SLOT NEXT` and `SLOT PREV`: one press each. Off to start with.
 - `MODIFIER`: the button you hold for the hotkeys. SELECT to start with. Press START or a hotkey button to use that
   instead, or press SELECT to turn it off; then each hotkey is its button alone, and that button never reaches the game.
 
@@ -345,8 +476,8 @@ the key you want. Escape or B cancels, and Backspace or SELECT turns that row of
 keys are kept in `host.ini` in the data folder, so they stay as you set them.
 
 The keys it starts with are the ones above: Z for A, X for B, Enter for START, Backspace for SELECT, the arrows for
-the D-pad, Q and E for L1 and R1, Tab for X, F for Y, 1 and 2 for L2 and R2, Escape for MENU, Space for fast forward,
-R for rewind, F2 for saving a state and F4 for loading it.
+the D-pad, Q and E for L1 and R1, 1 and 2 for L2 and R2, 3 and 4 for L3 and R3, Tab for X, F for Y, Escape for MENU,
+Space for fast forward, R for rewind, F2/F4 for save/load, F3/F6 for undo save/load, and brackets for the state slots.
 
 While you pick a key the game doesn't see it, so Escape doesn't open the menu again and Enter doesn't press START.
 
@@ -359,6 +490,7 @@ The program reads a few settings from the environment:
 - `POCKET_ROM_DIRS` adds folders to the game list, separated by colons.
 - `POCKET_REWIND_MB` sets how much memory rewind may use (32 to start with).
 - `POCKET_CORE_DIR` loads the cores from another folder.
+- `POCKET_SMOOTHING_GPU=1` opts into the diagnostic OpenGL XBRZ, ScaleFX, sharp-bilinear, CAS and HQ3X smoothers. CPU is the default and complete fallback; Scale2x and xBR always use CPU.
 
 To build it yourself, follow `linux/README.md` in the source repository.
 

@@ -1,7 +1,9 @@
 /* A bare libretro frontend for testing pokedaisy_gbc_libretro on the desktop: scripted buttons, option values, frame dumps.
  *   pd_lr_host CORE ROM SAVEDIR [-o key=value]... [-p FRAME:BUTTON[:HOLD]]... [-d FRAME:FILE.ppm]... [-n FRAMES] [-R FRAME: unload and load again after it] [-s SAVE.srm]
- *   [-w FRAME:OFFSET:HEX] [-r FRAME:OFFSET:N] (system RAM poke / peek)
- * BUTTON: a b select start right left up down r l x y l2 r2 l3. -r: write the frontend's view of the last frame size. */
+ *   [-w FRAME:OFFSET:HEX] [-r FRAME:OFFSET:N] (system RAM poke / peek) [-m FRAME:RAM-BINARY] [-b FRAME:ADDRESS:N] (memory-map peek)
+ *   [-c FRAME:INDEX:ENABLED:CODE] [-C FRAME] [-S FRAME:STATE] [-L FRAME:STATE] (set/reset cheats, save/load a state)
+ *   [-a FRAME:X:Y[:HOLD]] (right-stick signed 16-bit values; PD_ANALOG_LOG=1 logs analog queries)
+ * BUTTON: a b select start right left up down r l x y l2 r2 l3. -r: write the frontend's view of the last frame size. CODE '-' is NULL. */
 #define _GNU_SOURCE
 #include "libretro.h"
 #include <dlfcn.h>
@@ -15,23 +17,43 @@ static struct { const char *k, *v; } opts[64];
 static int nopts;
 static struct { int frame, button, hold; } presses[256];
 static int npress;
+static struct { int frame, hold, x, y; } analogs[64];
+static int nanalog;
 /* -w FRAME:OFFSET:HEX - bytes written into the core's system RAM after that frame (a Game Boy core: Color WRAM, C000
  * at 0 and bank N's D000 at N * 0x1000), or read: -r FRAME:OFFSET:N prints N bytes. */
 static struct { int frame; long off; char *hex; int n; } pokes[64];
 static int npoke;
 static struct { int frame; const char *file; } dumps[64];
 static int ndump;
+static struct { int frame; const char *file, *iwram; } images[8];
+static int nimage;
+static struct { int frame; unsigned index; bool enabled; const char *code; } cheatSets[64];
+static int ncheatSet, cheatResets[64], ncheatReset;
+static struct { int frame; const char *file; bool load; } states[16];
+static int nstate;
+static struct { int frame; unsigned long address; int n; } peeks[128];
+static int npeek;
 static int frame, lastW, lastH;
 static uint16_t shot[1024 * 768];
 static const char *saveDir;
 
-static unsigned char *gbWram; // a Game Boy core's Color WRAM (its C000 memory descriptor): -w / -r go there
+static unsigned char *gbWram, *gbaWram, *gbaIwram; // the memory map's GB / GBA working RAM: -w / -r / -m go there
+static struct retro_memory_descriptor memoryMap[32];
+static unsigned memoryMapCount;
 static bool env(unsigned cmd, void *data) {
   if (cmd == RETRO_ENVIRONMENT_SET_MEMORY_MAPS) {
     const struct retro_memory_map *mm = data;
-    for (unsigned i = 0; i < mm->num_descriptors; i++)
+    memoryMapCount = mm->num_descriptors < 32 ? mm->num_descriptors : 32;
+    memcpy(memoryMap, mm->descriptors, memoryMapCount * sizeof *memoryMap);
+    gbWram = gbaWram = gbaIwram = NULL;
+    for (unsigned i = 0; i < mm->num_descriptors; i++) {
       if (mm->descriptors[i].start == 0xC000 && mm->descriptors[i].ptr)
         gbWram = (unsigned char *)mm->descriptors[i].ptr + mm->descriptors[i].offset;
+      if (mm->descriptors[i].start == 0x02000000 && mm->descriptors[i].ptr)
+        gbaWram = (unsigned char *)mm->descriptors[i].ptr + mm->descriptors[i].offset;
+      if (mm->descriptors[i].start == 0x03000000 && mm->descriptors[i].ptr)
+        gbaIwram = (unsigned char *)mm->descriptors[i].ptr + mm->descriptors[i].offset;
+    }
   }
   switch (cmd) {
   case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: return *(int *)data == RETRO_PIXEL_FORMAT_RGB565;
@@ -69,7 +91,17 @@ static void poll(void) {}
 static struct { int frame, hold; double fx, fy; } touches[64];
 static int ntouch;
 static int16_t input(unsigned port, unsigned dev, unsigned idx, unsigned id) {
-  (void)idx;
+  if (!port && dev == RETRO_DEVICE_ANALOG) {
+    int value = 0;
+    if (idx == RETRO_DEVICE_INDEX_ANALOG_RIGHT && (id == RETRO_DEVICE_ID_ANALOG_X || id == RETRO_DEVICE_ID_ANALOG_Y)) {
+      for (int i = 0; i < nanalog; i++)
+        if (frame >= analogs[i].frame && frame < analogs[i].frame + analogs[i].hold)
+          value = id == RETRO_DEVICE_ID_ANALOG_X ? analogs[i].x : analogs[i].y;
+    }
+    if (getenv("PD_ANALOG_LOG"))
+      fprintf(stderr, "analog %d %u %u %d\n", frame, idx, id, value);
+    return (int16_t)value;
+  }
   if (!port && dev == RETRO_DEVICE_POINTER) {
     for (int i = 0; i < ntouch; i++)
       if (frame >= touches[i].frame && frame < touches[i].frame + touches[i].hold) {
@@ -84,6 +116,22 @@ static int16_t input(unsigned port, unsigned dev, unsigned idx, unsigned id) {
   for (int i = 0; i < npress; i++)
     if (frame >= presses[i].frame && frame < presses[i].frame + presses[i].hold) m |= 1 << presses[i].button;
   return id == RETRO_DEVICE_ID_JOYPAD_MASK ? m : (m >> id) & 1;
+}
+static unsigned char *mapped_byte(unsigned long address) {
+  for (unsigned i = 0; i < memoryMapCount; i++) {
+    const struct retro_memory_descriptor *m = &memoryMap[i];
+    if (m->ptr && address >= m->start && address - m->start < m->len)
+      return (unsigned char *)m->ptr + m->offset + (address - m->start);
+  }
+  return NULL;
+}
+static void peek_memory(int at, unsigned long address, int n) {
+  fprintf(stderr, "mem %d @0x%lx:", at, address);
+  for (int i = 0; i < n; i++) {
+    unsigned char *p = mapped_byte(address + (unsigned long)i);
+    if (p) fprintf(stderr, " %02x", *p); else fprintf(stderr, " ??");
+  }
+  fprintf(stderr, "\n");
 }
 static void write_ppm(const char *f) {
   FILE *o = fopen(f, "wb");
@@ -110,7 +158,21 @@ int main(int argc, char **argv) {
       for (int j = 0; j < 16; j++) if (!strcmp(names[j], b)) k = j;
       if (k < 0) return 2;
       presses[npress].frame = f; presses[npress].button = k; presses[npress++].hold = h;
+    } else if (!strcmp(argv[i], "-a")) {
+      int hold = 3;
+      if (nanalog >= 64 || sscanf(argv[i + 1], "%d:%d:%d:%d", &analogs[nanalog].frame, &analogs[nanalog].x,
+                                  &analogs[nanalog].y, &hold) < 3) return 2;
+      analogs[nanalog++].hold = hold;
     } else if (!strcmp(argv[i], "-d")) { char *c = strchr(argv[i + 1], ':'); *c = 0; dumps[ndump].frame = atoi(argv[i + 1]); dumps[ndump++].file = c + 1; }
+    else if (!strcmp(argv[i], "-m")) {
+      char *a = argv[i + 1], *c = strchr(a, ':'), *c2 = c ? strchr(c + 1, ':') : NULL;
+      if (!c) return 2;
+      *c = 0;
+      images[nimage].frame = atoi(a);
+      images[nimage].file = c + 1;
+      if (c2) { *c2 = 0; images[nimage].iwram = c2 + 1; }
+      nimage++;
+    }
     else if (!strcmp(argv[i], "-w") || !strcmp(argv[i], "-r")) {
       char *a = argv[i + 1], *c1 = strchr(a, ':'), *c2 = c1 ? strchr(c1 + 1, ':') : NULL;
       if (!c2) return 2;
@@ -125,6 +187,35 @@ int main(int argc, char **argv) {
       if (sscanf(argv[i + 1], "%d:%lf:%lf:%d", &touches[ntouch].frame, &touches[ntouch].fx, &touches[ntouch].fy, &hold) < 3) return 2;
       touches[ntouch++].hold = hold;
     }
+    else if (!strcmp(argv[i], "-c")) {
+      char *a = argv[i + 1], *c1 = strchr(a, ':'), *c2 = c1 ? strchr(c1 + 1, ':') : NULL, *c3 = c2 ? strchr(c2 + 1, ':') : NULL;
+      if (!c3 || ncheatSet >= 64) return 2;
+      *c1 = *c2 = *c3 = 0;
+      cheatSets[ncheatSet].frame = atoi(a);
+      cheatSets[ncheatSet].index = (unsigned)strtoul(c1 + 1, NULL, 0);
+      cheatSets[ncheatSet].enabled = atoi(c2 + 1) != 0;
+      cheatSets[ncheatSet++].code = !strcmp(c3 + 1, "-") ? NULL : c3 + 1;
+    }
+    else if (!strcmp(argv[i], "-C")) {
+      if (ncheatReset >= 64) return 2;
+      cheatResets[ncheatReset++] = atoi(argv[i + 1]);
+    }
+    else if (!strcmp(argv[i], "-S") || !strcmp(argv[i], "-L")) {
+      char *a = argv[i + 1], *c = strchr(a, ':');
+      if (!c || nstate >= 16) return 2;
+      *c = 0;
+      states[nstate].frame = atoi(a);
+      states[nstate].file = c + 1;
+      states[nstate++].load = argv[i][1] == 'L';
+    }
+    else if (!strcmp(argv[i], "-b")) {
+      char *a = argv[i + 1], *c1 = strchr(a, ':'), *c2 = c1 ? strchr(c1 + 1, ':') : NULL;
+      if (!c2 || npeek >= 128) return 2;
+      *c1 = *c2 = 0;
+      peeks[npeek].frame = atoi(a);
+      peeks[npeek].address = strtoul(c1 + 1, NULL, 0);
+      peeks[npeek++].n = atoi(c2 + 1);
+    }
     else if (!strcmp(argv[i], "-n")) frames = atoi(argv[i + 1]);
     else if (!strcmp(argv[i], "-R")) reload = atoi(argv[i + 1]);
     else if (!strcmp(argv[i], "-s")) savefile = argv[i + 1];
@@ -135,9 +226,14 @@ int main(int argc, char **argv) {
   SYM(retro_set_environment); SYM(retro_set_video_refresh); SYM(retro_set_audio_sample); SYM(retro_set_audio_sample_batch);
   SYM(retro_set_input_poll); SYM(retro_set_input_state); SYM(retro_init); SYM(retro_load_game); SYM(retro_run);
   SYM(retro_get_system_av_info); SYM(retro_get_memory_data); SYM(retro_get_memory_size); SYM(retro_unload_game); SYM(retro_deinit);
+  SYM(retro_cheat_reset); SYM(retro_cheat_set); SYM(retro_serialize_size); SYM(retro_serialize); SYM(retro_unserialize);
   retro_set_environment_(env); retro_init_();
   retro_set_video_refresh_(video); retro_set_audio_sample_(audio_one); retro_set_audio_sample_batch_(audio);
   retro_set_input_poll_(poll); retro_set_input_state_(input);
+  if (ncheatSet || ncheatReset) {
+    retro_cheat_reset_();
+    retro_cheat_set_(0, false, NULL);
+  }
   FILE *f = fopen(argv[2], "rb");
   if (!f) return 1;
   fseek(f, 0, SEEK_END); long len = ftell(f); rewind(f);
@@ -158,12 +254,25 @@ int main(int argc, char **argv) {
   fprintf(stderr, "av %ux%u fps %.2f\n", av.geometry.base_width, av.geometry.base_height, av.timing.fps);
   for (frame = 0; frame < frames; frame++) {
     retro_run_();
+    for (int i = 0; i < nimage; i++) if (images[i].frame == frame) {
+      unsigned char *m = retro_get_memory_data_(RETRO_MEMORY_SYSTEM_RAM);
+      size_t size = retro_get_memory_size_(RETRO_MEMORY_SYSTEM_RAM);
+      if (gbaWram) { m = gbaWram; size = 0x40000; }
+      FILE *in = fopen(images[i].file, "rb");
+      if (m && in) { size_t got = fread(m, 1, size, in); fprintf(stderr, "RAM image: %zu of %zu bytes\n", got, size); }
+      if (in) fclose(in);
+      if (images[i].iwram && gbaIwram) {
+        in = fopen(images[i].iwram, "rb");
+        if (in) { size_t got = fread(gbaIwram, 1, 0x8000, in); fprintf(stderr, "IRAM image: %zu of 32768 bytes\n", got); fclose(in); }
+      }
+    }
     for (int i = 0; i < ndump; i++) if (dumps[i].frame == frame) write_ppm(dumps[i].file);
     for (int i = 0; i < npoke; i++) {
       if (pokes[i].frame != frame) continue;
       unsigned char *m = retro_get_memory_data_(RETRO_MEMORY_SYSTEM_RAM);
       size_t sz = retro_get_memory_size_(RETRO_MEMORY_SYSTEM_RAM);
       if (!m && gbWram) { m = gbWram; sz = 0x8000; }
+      if (!m && gbaWram) { m = gbaWram; sz = 0x40000; }
       if (!m) { fprintf(stderr, "no system RAM\n"); continue; }
       if (pokes[i].hex) {
         for (size_t k = 0; pokes[i].hex[2 * k] && pokes[i].hex[2 * k + 1]; k++) {
@@ -176,11 +285,43 @@ int main(int argc, char **argv) {
         fprintf(stderr, "\n");
       }
     }
+    for (int i = 0; i < ncheatSet; i++) if (cheatSets[i].frame == frame)
+      retro_cheat_set_(cheatSets[i].index, cheatSets[i].enabled, cheatSets[i].code);
+    for (int i = 0; i < ncheatReset; i++) if (cheatResets[i] == frame)
+      retro_cheat_reset_();
+    for (int i = 0; i < nstate; i++) {
+      if (states[i].frame != frame) continue;
+      FILE *sf = fopen(states[i].file, states[i].load ? "rb" : "wb");
+      if (!sf) { fprintf(stderr, "state open failed: %s\n", states[i].file); return 1; }
+      if (states[i].load) {
+        fseek(sf, 0, SEEK_END); long n = ftell(sf); rewind(sf);
+        void *state = n > 0 ? malloc((size_t)n) : NULL;
+        bool ok = state && fread(state, 1, (size_t)n, sf) == (size_t)n;
+        if (ok) ok = retro_unserialize_(state, (size_t)n);
+        free(state);
+        if (!ok) { fclose(sf); fprintf(stderr, "state load failed: %s\n", states[i].file); return 1; }
+      } else {
+        size_t n = retro_serialize_size_();
+        void *state = n ? malloc(n) : NULL;
+        bool ok = state && retro_serialize_(state, n) && fwrite(state, 1, n, sf) == n;
+        free(state);
+        if (!ok) { fclose(sf); fprintf(stderr, "state save failed: %s\n", states[i].file); return 1; }
+      }
+      fclose(sf);
+    }
+    for (int i = 0; i < npeek; i++) if (peeks[i].frame == frame)
+      peek_memory(frame, peeks[i].address, peeks[i].n);
     if (reload && frame == reload) { // unload and load the same game again in this process, as the resident frontend does
       retro_unload_game_();
       if (!retro_load_game_(&gi)) { fprintf(stderr, "reload failed\n"); return 1; }
     }
   }
-  retro_unload_game_(); retro_deinit_();
+  retro_unload_game_();
+  if (ncheatSet || ncheatReset) {
+    retro_cheat_reset_();
+    retro_cheat_set_(0, false, NULL);
+  }
+  retro_deinit_();
+  free(rom);
   return 0;
 }

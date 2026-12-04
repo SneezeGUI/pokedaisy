@@ -66,11 +66,11 @@ set(PD ${CMAKE_CURRENT_SOURCE_DIR}/..)
 set(APP ${PD}/../app/src/main/cpp)
 file(GLOB PD_CORE CONFIGURE_DEPENDS ${PD}/../3ds/core/*.c)
 add_library(pokedaisy_gba_libretro SHARED ${AG_GLUE}
-  ${PD}/pd_libretro.c ${PD}/pd_flight_area.c ${PD}/pd_lr_mem_agba.c ${PD}/pd_agba_view.c ${PD}/pd_agba_call.c ${APP}/pk_wide.c ${APP}/pk_flight.c ${PD}/../linux/fly.c ${PD}/../linux/flight.c ${PD}/../linux/flash.c ${PD}/../linux/field_items.c ${PD}/pd_agba_gb_stub.c ${PD}/pd_agba_stubs.c ${PD_CORE}
-  ${PD}/../linux/hud.c ${PD}/../linux/quick_menu.c ${PD}/../linux/wild.c)
+  ${PD}/pd_libretro.c ${PD}/pd_lr_camera.c ${PD}/pd_lr_gameplay.c ${PD}/pd_flight_area.c ${PD}/pd_lr_mem_agba.c ${PD}/pd_agba_view.c ${PD}/pd_agba_call.c ${APP}/pk_wide.c ${APP}/pk_flight.c ${PD}/../linux/fly.c ${PD}/../linux/flight.c ${PD}/../linux/flash.c ${PD}/../linux/field_items.c ${PD}/../linux/tm_teach.c ${PD}/pd_agba_gb_stub.c ${PD}/pd_agba_stubs.c ${PD_CORE}
+  ${PD}/../linux/hud.c ${PD}/../linux/quick_menu.c ${PD}/../linux/wild.c ${PD}/../3ds/host/pd_items.c ${PD}/../3ds/host/pd_rom_options.c)
 set_source_files_properties(${PD}/pd_libretro.c PROPERTIES COMPILE_OPTIONS "-Wno-unused-function")
 # pk_wide.c is the app's own file, written against mGBA's headers: shim/ gives it the view's types under mGBA's names.
-set_source_files_properties(${APP}/pk_wide.c ${APP}/pk_flight.c ${PD}/../linux/fly.c ${PD}/../linux/flight.c ${PD}/../linux/flash.c ${PD}/../linux/field_items.c PROPERTIES
+set_source_files_properties(${APP}/pk_wide.c ${APP}/pk_flight.c ${PD}/../linux/fly.c ${PD}/../linux/flight.c ${PD}/../linux/flash.c ${PD}/../linux/field_items.c ${PD}/../linux/tm_teach.c ${PD}/../3ds/host/pd_items.c PROPERTIES
   COMPILE_OPTIONS "-include;${CMAKE_CURRENT_SOURCE_DIR}/shim/pd_names.h;-Wno-unused-parameter")
 # pokedaisy_gba_libretro.so: Game Boy Advance on armGBA. Game Boy and Game Boy Color stay on mGBA (pokedaisy_gbc_libretro.so).
 set_target_properties(pokedaisy_gba_libretro PROPERTIES PREFIX ""
@@ -91,4 +91,20 @@ endif()
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64" AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND PD_GLIBC)
   target_sources(pokedaisy_gba_libretro PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/glibc_compat.c)
   target_link_options(pokedaisy_gba_libretro PRIVATE -Wl,--wrap=stat -Wl,--wrap=fstat -Wl,--wrap=pthread_create -Wl,--wrap=pthread_join)
+endif()
+
+include(CTest)
+if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING AND NOT WIN32)
+  find_package(Python3 COMPONENTS Interpreter REQUIRED)
+  set(PD_ARMGBA_LOCAL ${CMAKE_CURRENT_SOURCE_DIR}/../armgba-local)
+  add_executable(armgba-cheat-test ${PD_ARMGBA_LOCAL}/cheat_test.c)
+  target_include_directories(armgba-cheat-test PRIVATE ${ARMGBA}/libretro)
+  target_compile_options(armgba-cheat-test PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+  target_link_libraries(armgba-cheat-test PRIVATE ${CMAKE_DL_LIBS})
+  add_test(NAME armgba-cheat-rom COMMAND ${Python3_EXECUTABLE} ${PD_ARMGBA_LOCAL}/make_diagnostic.py
+    ${CMAKE_CURRENT_BINARY_DIR}/armgba-cheat-diagnostic.gba)
+  set_tests_properties(armgba-cheat-rom PROPERTIES FIXTURES_SETUP armgba-cheat-rom LABELS synthetic)
+  add_test(NAME armgba-cheat COMMAND armgba-cheat-test $<TARGET_FILE:pokedaisy_gba_libretro>
+    ${CMAKE_CURRENT_BINARY_DIR}/armgba-cheat-diagnostic.gba ${CMAKE_CURRENT_BINARY_DIR}/armgba-cheat-data)
+  set_tests_properties(armgba-cheat PROPERTIES FIXTURES_REQUIRED armgba-cheat-rom LABELS synthetic TIMEOUT 60)
 endif()
